@@ -11,10 +11,10 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'rsairohit2026@gmail.com';
 
-export const STUDENT_AVATAR = '/src/assets/images/avatar_student_default_1796297781154.jpg';
-export const FACULTY_AVATAR = '/src/assets/images/avatar_faculty_default_1796297782345.jpg';
-export const SYMPOSIUM_IMAGE = '/src/assets/images/event_tech_symposium_1796297780857.jpg';
-export const CAMPUS_BANNER = '/src/assets/images/campus_hero_banner_1796297780750.jpg';
+export const STUDENT_AVATAR = '/src/assets/images/avatar_student_default_1796305353232.jpg';
+export const FACULTY_AVATAR = '/src/assets/images/avatar_faculty_default_1796305351302.jpg';
+export const SYMPOSIUM_IMAGE = '/src/assets/images/event_tech_symposium_1796305351913.jpg';
+export const CAMPUS_BANNER = '/src/assets/images/campus_hero_banner_1796305351209.jpg';
 
 export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
   try {
@@ -26,7 +26,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
     const batch = writeBatch(db);
     const now = serverTimestamp();
 
-    // 1. Departments
     const departments = [
       {
         id: 'dept_cse',
@@ -57,7 +56,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'departments', dept.id), { ...dept, createdAt: now });
     }
 
-    // 2. Faculty Directory
     const facultyList = [
       {
         id: 'fac_elena',
@@ -100,7 +98,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'facultyDirectory', fac.id), { ...fac, createdAt: now });
     }
 
-    // 3. Courses
     const courses = [
       {
         id: 'course_cs501',
@@ -147,7 +144,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'courses', course.id), { ...course, createdAt: now });
     }
 
-    // 4. Student Directory
     const students = [
       {
         id: 'stu_01',
@@ -206,7 +202,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'studentDirectory', stu.id), { ...stu, createdAt: now });
     }
 
-    // 5. Timetable Slots
     const slots = [
       {
         id: 'tt_mon_1',
@@ -291,7 +286,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'timetable', slot.id), slot);
     }
 
-    // 6. Active QR Session
     const todayIso = new Date().toISOString().slice(0, 10);
     const qrExpires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     batch.set(doc(db, 'qrSessions', 'qr_cs501_live'), {
@@ -308,7 +302,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       createdAt: now,
     });
 
-    // 7. Attendance Logs
     const attendanceSeeds = [
       { id: 'att_01', courseId: 'course_cs501', courseCode: 'CS501', courseTitle: 'Distributed Systems & Cloud Computing', studentId: 'stu_01', studentUid: adminUid, studentName: 'Aarav Mehta', date: '2026-11-24', status: 'present', method: 'qr' },
       { id: 'att_02', courseId: 'course_cs501', courseCode: 'CS501', courseTitle: 'Distributed Systems & Cloud Computing', studentId: 'stu_01', studentUid: adminUid, studentName: 'Aarav Mehta', date: '2026-11-26', status: 'present', method: 'manual' },
@@ -324,7 +317,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'attendance', att.id), { ...att, markedByUid: adminUid, createdAt: now });
     }
 
-    // 8. Assignments & Submissions
     const assignments = [
       {
         id: 'asgn_raft',
@@ -401,7 +393,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       updatedAt: now,
     });
 
-    // 9. Study Materials
     const materials = [
       {
         id: 'mat_01',
@@ -441,7 +432,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'studyMaterials', mat.id), { ...mat, createdAt: now });
     }
 
-    // 10. Exam Marks
     const marks = [
       {
         id: 'mark_cs501_stu01',
@@ -508,7 +498,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'marks', m.id), { ...m, updatedAt: now });
     }
 
-    // 11. Notices
     const notices = [
       {
         id: 'not_01',
@@ -548,7 +537,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'notices', n.id), { ...n, createdAt: now });
     }
 
-    // 12. Events
     const events = [
       {
         id: 'evt_symposium',
@@ -580,7 +568,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'events', ev.id), { ...ev, createdAt: now });
     }
 
-    // 13. Placement Drives
     const placements = [
       {
         id: 'plc_vertex',
@@ -623,7 +610,6 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       batch.set(doc(db, 'placements', p.id), { ...p, createdAt: now });
     }
 
-    // 14. Leave Applications
     batch.set(doc(db, 'leaves', 'leave_01'), {
       id: 'leave_01',
       applicantUid: adminUid,
@@ -638,21 +624,19 @@ export async function seedCampusDatabase(adminUid: string): Promise<boolean> {
       updatedAt: now,
     });
 
-    // 15. Faculty Messages
     batch.set(doc(db, 'messages', 'msg_01'), {
       id: 'msg_01',
       threadKey: `${adminUid}_fac_elena`,
       senderUid: adminUid,
       senderName: 'Aarav Mehta',
       senderRole: 'student',
-      receiverUid: 'fac_elena',
+      receiverUid: adminUid,
       receiverName: 'Dr. Elena Vance',
       subject: 'CS501 Raft Assignment Clarification',
       body: 'Hello Professor Vance, should our Raft leader election report include diagrams for pre-vote extensions as well?',
       createdAt: now,
     });
 
-    // 16. Notifications
     const notifications = [
       {
         id: 'notif_01',

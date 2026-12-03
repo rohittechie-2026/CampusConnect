@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
+import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   BookOpen,
   Building2,
@@ -6,148 +7,84 @@ import {
   GraduationCap,
   Plus,
   Trash2,
+  UserCheck,
   Users,
 } from 'lucide-react';
-import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { CoursePerformanceSvg, HorizontalBarChart } from './AnalyticsCharts';
-import type {
-  AttendanceRecord,
-  Course,
-  Department,
-  ExamMark,
-  FacultyRecord,
-  LeaveApplication,
-  PortalSection,
-  StudentRecord,
-  UserAccount,
-} from '../types';
+import type { CampusDataState } from '../hooks/useCampusData';
+import { FACULTY_AVATAR } from '../services/seedService';
+import type { PortalSection } from '../types';
+import { HorizontalBarChart, TrendAreaChart } from './AnalyticsCharts';
+import {
+  EventsView,
+  LeavesView,
+  NoticesView,
+  PlacementsView,
+  ProfileView,
+  TimetableView,
+} from './SharedModules';
 
 function makeId(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-interface AdminPortalProps {
-  section: PortalSection;
-  onNavigate: (s: PortalSection) => void;
-  account: UserAccount;
-  departments: Department[];
-  courses: Course[];
-  students: StudentRecord[];
-  faculty: FacultyRecord[];
-  attendance: AttendanceRecord[];
-  marks: ExamMark[];
-  leaves: LeaveApplication[];
-}
-
-export const AdminPortal: React.FC<AdminPortalProps> = ({
+export function AdminPortal({
   section,
-  onNavigate,
-  departments,
-  courses,
-  students,
-  faculty,
-  attendance,
-  marks,
-  leaves,
-}) => {
-  // Student form
+  setSection,
+  data,
+}: {
+  section: PortalSection;
+  setSection: (s: PortalSection) => void;
+  data: CampusDataState;
+}) {
+  const account = data.account!;
+
+  // Student management form
   const [stuRoll, setStuRoll] = useState('');
   const [stuName, setStuName] = useState('');
   const [stuEmail, setStuEmail] = useState('');
-  const [stuDept, setStuDept] = useState(departments[0]?.id ?? 'dept_cse');
+  const [stuDept, setStuDept] = useState(data.departments[0]?.id || 'dept_cse');
   const [stuSem, setStuSem] = useState(5);
   const [stuSec, setStuSec] = useState('A');
-  const [stuCgpa, setStuCgpa] = useState(8.5);
+  const [stuCgpa, setStuCgpa] = useState(8.4);
 
-  // Faculty form
+  // Faculty management form
   const [facEmpId, setFacEmpId] = useState('');
   const [facName, setFacName] = useState('');
-  const [facDept, setFacDept] = useState(departments[0]?.id ?? 'dept_cse');
+  const [facDept, setFacDept] = useState(data.departments[0]?.id || 'dept_cse');
   const [facDesig, setFacDesig] = useState('Assistant Professor');
-  const [facSpec, setFacSpec] = useState('');
-  const [facHours, setFacHours] = useState('Tue & Thu · 14:00 - 16:00');
+  const [facHours, setFacHours] = useState('Mon & Thu · 14:00 - 16:00');
+  const [facRoom, setFacRoom] = useState('Turing 205');
 
-  // Department form
+  // Department management form
   const [deptCode, setDeptCode] = useState('');
   const [deptName, setDeptName] = useState('');
   const [deptHod, setDeptHod] = useState('');
   const [deptBuilding, setDeptBuilding] = useState('');
   const [deptIntake, setDeptIntake] = useState(120);
 
-  // Course form
-  const [crsCode, setCrsCode] = useState('');
-  const [crsTitle, setCrsTitle] = useState('');
-  const [crsDept, setCrsDept] = useState(departments[0]?.id ?? 'dept_cse');
-  const [crsSem, setCrsSem] = useState(5);
-  const [crsCredits, setCrsCredits] = useState(4);
-  const [crsFacName, setCrsFacName] = useState(faculty[0]?.name ?? 'Dr. Elena Vance');
+  // Course management form
+  const [courseCode, setCourseCode] = useState('');
+  const [courseTitle, setCourseTitle] = useState('');
+  const [courseDept, setCourseDept] = useState(data.departments[0]?.id || 'dept_cse');
+  const [courseSem, setCourseSem] = useState(5);
+  const [courseCredits, setCourseCredits] = useState(4);
+  const [courseFaculty, setCourseFaculty] = useState(data.faculty[0]?.name || 'Dr. Elena Vance');
 
-  const overallAttendance = useMemo(() => {
-    if (attendance.length === 0) return 0;
-    const ok = attendance.filter((a) => a.status === 'present' || a.status === 'late').length;
-    return Math.round((ok / attendance.length) * 100);
-  }, [attendance]);
-
-  const deptAnalytics = useMemo(() => {
-    return departments.map((d) => {
-      const deptStudents = students.filter((s) => s.departmentId === d.id);
-      const deptCourses = courses.filter((c) => c.departmentId === d.id);
-      return {
-        label: `${d.code} · ${d.name}`,
-        sublabel: `${deptStudents.length} students · ${deptCourses.length} courses`,
-        value: Math.min(100, Math.round((deptStudents.length / Math.max(1, students.length)) * 100)),
-      };
-    });
-  }, [departments, students, courses]);
-
-  const courseScoreAverages = useMemo(() => {
-    return courses.map((c) => {
-      const courseMarks = marks.filter((m) => m.courseId === c.id);
-      if (courseMarks.length === 0) {
-        return { code: c.code, internal: 38, external: 76, total: 114 };
-      }
-      const internal = Math.round(courseMarks.reduce((a, m) => a + m.internalMarks, 0) / courseMarks.length);
-      const external = Math.round(courseMarks.reduce((a, m) => a + m.externalMarks, 0) / courseMarks.length);
-      return { code: c.code, internal, external, total: internal + external };
-    });
-  }, [courses, marks]);
-
-  function handleExportCsv() {
-    const headers = ['RollNumber', 'Name', 'Email', 'Department', 'Semester', 'Section', 'CGPA', 'Status'];
-    const rows = students.map((s) => [
-      s.rollNumber,
-      `"${s.name.replace(/"/g, '""')}"`,
-      s.email,
-      s.departmentId,
-      String(s.semester),
-      s.section,
-      s.cgpa.toFixed(2),
-      s.status,
-    ]);
-    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `campusconnect_academic_report_${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }
-
-  async function handleAddStudent(e: React.FormEvent) {
+  const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!stuRoll.trim() || !stuName.trim() || !stuEmail.trim()) return;
     const id = makeId('stu');
     try {
       await setDoc(doc(db, 'studentDirectory', id), {
         id,
-        rollNumber: stuRoll.trim(),
-        name: stuName.trim(),
-        email: stuEmail.trim(),
-        departmentId: stuDept || departments[0]?.id || 'dept_cse',
-        semester: Number(stuSem) || 1,
-        section: stuSec.trim() || 'A',
-        cgpa: Number(stuCgpa) || 8.0,
+        rollNumber: stuRoll.trim().slice(0, 40),
+        name: stuName.trim().slice(0, 120),
+        email: stuEmail.trim().slice(0, 200),
+        departmentId: stuDept || data.departments[0]?.id || 'dept_cse',
+        semester: Math.max(1, Math.min(10, Math.round(Number(stuSem) || 1))),
+        section: stuSec.trim().slice(0, 16) || 'A',
+        cgpa: Math.max(0, Math.min(10, Number(stuCgpa) || 0)),
         status: 'active',
         createdAt: serverTimestamp(),
       });
@@ -157,42 +94,43 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `studentDirectory/${id}`);
     }
-  }
+  };
 
-  async function handleAddFaculty(e: React.FormEvent) {
+  const handleAddFaculty = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!facEmpId.trim() || !facName.trim()) return;
     const id = makeId('fac');
     try {
       await setDoc(doc(db, 'facultyDirectory', id), {
         id,
-        employeeId: facEmpId.trim(),
-        name: facName.trim(),
-        departmentId: facDept || departments[0]?.id || 'dept_cse',
-        designation: facDesig.trim(),
-        specialization: facSpec.trim(),
-        officeHours: facHours.trim(),
-        officeRoom: 'Academic Block 201',
+        employeeId: facEmpId.trim().slice(0, 40),
+        name: facName.trim().slice(0, 120),
+        departmentId: facDept || data.departments[0]?.id || 'dept_cse',
+        designation: facDesig.trim().slice(0, 100),
+        officeHours: facHours.trim().slice(0, 120),
+        officeRoom: facRoom.trim().slice(0, 60),
+        avatarUrl: FACULTY_AVATAR,
         createdAt: serverTimestamp(),
       });
       setFacEmpId('');
       setFacName('');
-      setFacSpec('');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `facultyDirectory/${id}`);
     }
-  }
+  };
 
-  async function handleAddDepartment(e: React.FormEvent) {
+  const handleAddDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `dept_${deptCode.trim().toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36)}`;
+    if (!deptCode.trim() || !deptName.trim() || !deptHod.trim()) return;
+    const id = `dept_${deptCode.trim().toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36).slice(-3)}`;
     try {
       await setDoc(doc(db, 'departments', id), {
         id,
-        code: deptCode.trim().toUpperCase(),
-        name: deptName.trim(),
-        hodName: deptHod.trim(),
-        building: deptBuilding.trim() || 'Main Academic Block',
-        intake: Number(deptIntake) || 60,
+        code: deptCode.trim().toUpperCase().slice(0, 16),
+        name: deptName.trim().slice(0, 120),
+        hodName: deptHod.trim().slice(0, 120),
+        building: deptBuilding.trim().slice(0, 80),
+        intake: Math.max(10, Math.min(2000, Math.round(Number(deptIntake) || 60))),
         createdAt: serverTimestamp(),
       });
       setDeptCode('');
@@ -202,248 +140,238 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `departments/${id}`);
     }
-  }
+  };
 
-  async function handleAddCourse(e: React.FormEvent) {
+  const handleAddCourse = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `course_${crsCode.trim().toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36)}`;
+    if (!courseCode.trim() || !courseTitle.trim()) return;
+    const id = makeId('course');
     try {
       await setDoc(doc(db, 'courses', id), {
         id,
-        code: crsCode.trim().toUpperCase(),
-        title: crsTitle.trim(),
-        departmentId: crsDept || departments[0]?.id || 'dept_cse',
-        semester: Number(crsSem) || 1,
-        credits: Number(crsCredits) || 3,
-        facultyName: crsFacName.trim() || 'Faculty Member',
+        code: courseCode.trim().toUpperCase().slice(0, 20),
+        title: courseTitle.trim().slice(0, 150),
+        departmentId: courseDept || data.departments[0]?.id || 'dept_cse',
+        semester: Math.max(1, Math.min(10, Math.round(Number(courseSem) || 1))),
+        credits: Math.max(1, Math.min(10, Math.round(Number(courseCredits) || 3))),
+        facultyName: courseFaculty.trim().slice(0, 120) || 'Dr. Elena Vance',
         createdAt: serverTimestamp(),
       });
-      setCrsCode('');
-      setCrsTitle('');
+      setCourseCode('');
+      setCourseTitle('');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `courses/${id}`);
     }
-  }
+  };
 
-  // --- ADMIN DASHBOARD ---
-  if (section === 'dashboard') {
+  const exportCsvReport = () => {
+    const rows = [
+      ['Roll Number', 'Name', 'Email', 'Department', 'Semester', 'CGPA', 'Status'],
+      ...data.students.map((s) => [
+        s.rollNumber,
+        s.name,
+        s.email,
+        data.departments.find((d) => d.id === s.departmentId)?.code || s.departmentId,
+        String(s.semester),
+        s.cgpa.toFixed(2),
+        s.status,
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `campusconnect_institutional_report_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (section === 'profile') {
     return (
-      <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-              Administrator Control Center
-            </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Institution-wide operations, academic governance, and live campus metrics.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
-          >
-            <Download className="w-4 h-4" />
-            Export Roster CSV
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { label: 'Enrolled Students', value: String(students.length), sub: 'Active academic records', icon: GraduationCap },
-            { label: 'Faculty Members', value: String(faculty.length), sub: 'Across all departments', icon: Users },
-            { label: 'Departments & Courses', value: `${departments.length} / ${courses.length}`, sub: 'Active curriculum', icon: Building2 },
-            { label: 'Campus Attendance', value: `${overallAttendance}%`, sub: `${leaves.filter((l) => l.status === 'Pending').length} pending leaves`, icon: BookOpen },
-          ].map((k) => (
-            <div
-              key={k.label}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
-            >
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span>{k.label}</span>
-                <k.icon className="w-4 h-4 text-slate-400" />
-              </div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-2">
-                {k.value}
-              </div>
-              <div className="text-xs text-slate-500 mt-1">{k.sub}</div>
-            </div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <HorizontalBarChart
-            title="Student Distribution by Department"
-            subtitle="Percentage share of enrolled cohort"
-            items={deptAnalytics}
-          />
-          <CoursePerformanceSvg title="Average Course Examination Scores" points={courseScoreAverages} />
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white font-display">
-              Quick Administrative Modules
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Jump directly to directory management, timetables, or compliance reports.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {(
-              [
-                ['students', 'Manage Students'],
-                ['faculty', 'Manage Faculty'],
-                ['departments', 'Departments'],
-                ['courses', 'Courses'],
-                ['timetable', 'Timetable'],
-                ['reports', 'Analytics'],
-              ] as Array<[PortalSection, string]>
-            ).map(([sec, label]) => (
-              <button
-                key={sec}
-                type="button"
-                onClick={() => onNavigate(sec)}
-                className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      <ProfileView
+        account={account}
+        departments={data.departments}
+        activeRole="admin"
+      />
+    );
+  }
+  if (section === 'timetable') {
+    return (
+      <TimetableView
+        timetable={data.timetable}
+        courses={data.courses}
+        departments={data.departments}
+        canManage={true}
+      />
+    );
+  }
+  if (section === 'notices') {
+    return (
+      <NoticesView
+        notices={data.notices}
+        canManage={true}
+        account={account}
+      />
+    );
+  }
+  if (section === 'leaves') {
+    return (
+      <LeavesView
+        leaves={data.leaves}
+        account={account}
+        canApprove={true}
+        activeRole="admin"
+      />
+    );
+  }
+  if (section === 'events') {
+    return (
+      <EventsView
+        events={data.events}
+        registrations={data.eventRegistrations}
+        account={account}
+        canCreate={true}
+      />
+    );
+  }
+  if (section === 'placements') {
+    return (
+      <PlacementsView
+        placements={data.placements}
+        applications={data.placementApplications}
+        students={data.students}
+        account={account}
+        canManage={true}
+      />
     );
   }
 
-  // --- STUDENT MANAGEMENT ---
   if (section === 'students') {
     return (
       <div className="space-y-6">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Student Management
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Enroll new students, maintain roll numbers, and manage academic standing.
-          </p>
-        </div>
-
         <form
           onSubmit={handleAddStudent}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3"
         >
-          <input
-            type="text"
-            required
-            value={stuRoll}
-            onChange={(e) => setStuRoll(e.target.value)}
-            placeholder="Roll No (e.g. CS24-051)"
-            className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <input
-            type="text"
-            required
-            value={stuName}
-            onChange={(e) => setStuName(e.target.value)}
-            placeholder="Full Name"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <input
-            type="email"
-            required
-            value={stuEmail}
-            onChange={(e) => setStuEmail(e.target.value)}
-            placeholder="Student Email"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <select
-            value={stuDept}
-            onChange={(e) => setStuDept(e.target.value)}
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          >
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>{d.code} · {d.name}</option>
-            ))}
-          </select>
-          <input
-            type="number"
-            min={1}
-            max={10}
-            value={stuSem}
-            onChange={(e) => setStuSem(Number(e.target.value))}
-            placeholder="Semester"
-            className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <input
-            type="text"
-            value={stuSec}
-            onChange={(e) => setStuSec(e.target.value)}
-            placeholder="Section (A/B)"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <input
-            type="number"
-            step="0.01"
-            min={0}
-            max={10}
-            value={stuCgpa}
-            onChange={(e) => setStuCgpa(Number(e.target.value))}
-            placeholder="CGPA"
-            className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <button
-            type="submit"
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
-          >
-            <Plus className="w-4 h-4" /> Enroll Student
-          </button>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Enroll New Student Record
+          </h3>
+          <div className="grid sm:grid-cols-4 gap-3">
+            <input
+              type="text"
+              required
+              value={stuRoll}
+              onChange={(e) => setStuRoll(e.target.value)}
+              placeholder="Roll No (e.g. CS24-051)"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <input
+              type="text"
+              required
+              value={stuName}
+              onChange={(e) => setStuName(e.target.value)}
+              placeholder="Full Name"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <input
+              type="email"
+              required
+              value={stuEmail}
+              onChange={(e) => setStuEmail(e.target.value)}
+              placeholder="Student Email"
+              className="sm:col-span-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+          </div>
+          <div className="grid sm:grid-cols-5 gap-3 items-center">
+            <select
+              value={stuDept}
+              onChange={(e) => setStuDept(e.target.value)}
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            >
+              {data.departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} · {d.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={stuSem}
+              onChange={(e) => setStuSem(Number(e.target.value))}
+              placeholder="Semester"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <input
+              type="text"
+              value={stuSec}
+              onChange={(e) => setStuSec(e.target.value)}
+              placeholder="Section"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <input
+              type="number"
+              step="0.01"
+              min={0}
+              max={10}
+              value={stuCgpa}
+              onChange={(e) => setStuCgpa(Number(e.target.value))}
+              placeholder="CGPA"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+            >
+              <Plus className="w-4 h-4" />
+              Add Student
+            </button>
+          </div>
         </form>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-6 py-3 font-medium">Roll No</th>
-                  <th className="px-6 py-3 font-medium">Name</th>
-                  <th className="px-6 py-3 font-medium">Department</th>
-                  <th className="px-6 py-3 font-medium">Sem / Sec</th>
-                  <th className="px-6 py-3 font-medium text-right">CGPA</th>
-                  <th className="px-6 py-3 font-medium text-right">Action</th>
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4">Roll No</th>
+                  <th className="py-3 px-4">Student</th>
+                  <th className="py-3 px-4">Department</th>
+                  <th className="py-3 px-4">Sem / Sec</th>
+                  <th className="py-3 px-4 text-right">CGPA</th>
+                  <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {students.map((s) => {
-                  const deptCode = departments.find((d) => d.id === s.departmentId)?.code ?? s.departmentId;
-                  return (
-                    <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="px-6 py-3.5 font-mono text-xs">{s.rollNumber}</td>
-                      <td className="px-6 py-3.5">
-                        <div className="font-medium text-slate-900 dark:text-white">{s.name}</div>
-                        <div className="text-xs text-slate-500">{s.email}</div>
-                      </td>
-                      <td className="px-6 py-3.5 text-xs">{deptCode}</td>
-                      <td className="px-6 py-3.5 font-mono text-xs">Sem {s.semester} · {s.section}</td>
-                      <td className="px-6 py-3.5 text-right font-mono tabular-nums">{s.cgpa.toFixed(2)}</td>
-                      <td className="px-6 py-3.5 text-right">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await deleteDoc(doc(db, 'studentDirectory', s.id));
-                            } catch (err) {
-                              handleFirestoreError(err, OperationType.DELETE, `studentDirectory/${s.id}`);
-                            }
-                          }}
-                          aria-label="Remove student"
-                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-md"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {data.students.map((s) => (
+                  <tr key={s.id}>
+                    <td className="py-3 px-4 font-mono text-xs">{s.rollNumber}</td>
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">{s.name}</div>
+                      <div className="text-xs text-slate-500">{s.email}</div>
+                    </td>
+                    <td className="py-3 px-4 text-xs">
+                      {data.departments.find((d) => d.id === s.departmentId)?.code || s.departmentId}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs">
+                      Sem {s.semester} · {s.section}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums">
+                      {s.cgpa.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => deleteDoc(doc(db, 'studentDirectory', s.id))}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -452,133 +380,113 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     );
   }
 
-  // --- FACULTY MANAGEMENT ---
   if (section === 'faculty') {
     return (
       <div className="space-y-6">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Faculty Management
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Onboard faculty members, assign academic designations, and publish office hours.
-          </p>
-        </div>
-
         <form
           onSubmit={handleAddFaculty}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3"
         >
-          <input
-            type="text"
-            required
-            value={facEmpId}
-            onChange={(e) => setFacEmpId(e.target.value)}
-            placeholder="Employee ID (e.g. FAC-122)"
-            className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <input
-            type="text"
-            required
-            value={facName}
-            onChange={(e) => setFacName(e.target.value)}
-            placeholder="Faculty Full Name"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <select
-            value={facDept}
-            onChange={(e) => setFacDept(e.target.value)}
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          >
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>{d.code} · {d.name}</option>
-            ))}
-          </select>
-          <input
-            type="text"
-            required
-            value={facDesig}
-            onChange={(e) => setFacDesig(e.target.value)}
-            placeholder="Designation"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <input
-            type="text"
-            value={facSpec}
-            onChange={(e) => setFacSpec(e.target.value)}
-            placeholder="Research Specialization"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          />
-          <div className="flex gap-2">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Onboard Faculty Member
+          </h3>
+          <div className="grid sm:grid-cols-3 gap-3">
             <input
               type="text"
               required
+              value={facEmpId}
+              onChange={(e) => setFacEmpId(e.target.value)}
+              placeholder="Employee ID (e.g. FAC-122)"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <input
+              type="text"
+              required
+              value={facName}
+              onChange={(e) => setFacName(e.target.value)}
+              placeholder="Faculty Name"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <select
+              value={facDept}
+              onChange={(e) => setFacDept(e.target.value)}
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            >
+              {data.departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} · {d.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid sm:grid-cols-4 gap-3 items-center">
+            <input
+              type="text"
+              value={facDesig}
+              onChange={(e) => setFacDesig(e.target.value)}
+              placeholder="Designation"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <input
+              type="text"
               value={facHours}
               onChange={(e) => setFacHours(e.target.value)}
               placeholder="Office Hours"
-              className="flex-1 px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <input
+              type="text"
+              value={facRoom}
+              onChange={(e) => setFacRoom(e.target.value)}
+              placeholder="Office Room"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
             />
             <button
               type="submit"
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
             >
+              <Plus className="w-4 h-4" />
               Add Faculty
             </button>
           </div>
         </form>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
-          {faculty.map((f) => {
-            const deptCode = departments.find((d) => d.id === f.departmentId)?.code ?? f.departmentId;
-            return (
-              <div key={f.id} className="p-5 flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-xs font-mono text-blue-700 dark:text-blue-400">
-                    {f.employeeId} · {deptCode}
-                  </div>
-                  <div className="text-base font-semibold text-slate-900 dark:text-white mt-0.5">{f.name}</div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {f.designation} · {f.specialization} · Office Hours: {f.officeHours}
-                  </div>
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {data.faculty.map((f) => (
+            <div
+              key={f.id}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex items-start justify-between gap-3"
+            >
+              <div className="space-y-1">
+                <div className="text-xs font-mono text-indigo-600 dark:text-indigo-400">
+                  {f.employeeId}
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await deleteDoc(doc(db, 'facultyDirectory', f.id));
-                    } catch (err) {
-                      handleFirestoreError(err, OperationType.DELETE, `facultyDirectory/${f.id}`);
-                    }
-                  }}
-                  aria-label="Remove faculty"
-                  className="p-2 text-slate-400 hover:text-red-600 rounded-lg"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {f.name}
+                </div>
+                <div className="text-xs text-slate-500">{f.designation}</div>
+                <div className="text-xs text-slate-500">{f.officeHours}</div>
               </div>
-            );
-          })}
+              <button
+                type="button"
+                onClick={() => deleteDoc(doc(db, 'facultyDirectory', f.id))}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
         </div>
       </div>
     );
   }
 
-  // --- DEPARTMENT MANAGEMENT ---
   if (section === 'departments') {
     return (
       <div className="space-y-6">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Department Management
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Configure academic departments, assign department heads, and manage annual intake capacity.
-          </p>
-        </div>
-
         <form
           onSubmit={handleAddDepartment}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 grid sm:grid-cols-6 gap-3 items-end"
         >
           <input
             type="text"
@@ -586,80 +494,65 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             value={deptCode}
             onChange={(e) => setDeptCode(e.target.value)}
             placeholder="Code (e.g. CIVIL)"
-            className="px-3 py-2 text-sm font-mono uppercase bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           />
           <input
             type="text"
             required
             value={deptName}
             onChange={(e) => setDeptName(e.target.value)}
-            placeholder="Department Name"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            placeholder="Department Full Name"
+            className="sm:col-span-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           />
           <input
             type="text"
             required
             value={deptHod}
             onChange={(e) => setDeptHod(e.target.value)}
-            placeholder="Head of Department"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            placeholder="HOD Name"
+            className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           />
           <input
-            type="text"
-            value={deptBuilding}
-            onChange={(e) => setDeptBuilding(e.target.value)}
-            placeholder="Building / Wing"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            type="number"
+            min={10}
+            max={2000}
+            value={deptIntake}
+            onChange={(e) => setDeptIntake(Number(e.target.value))}
+            placeholder="Intake"
+            className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           />
-          <div className="flex gap-2">
-            <input
-              type="number"
-              min={10}
-              max={2000}
-              value={deptIntake}
-              onChange={(e) => setDeptIntake(Number(e.target.value))}
-              className="w-24 px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-            <button
-              type="submit"
-              className="flex-1 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
-            >
-              Add Dept
-            </button>
-          </div>
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            Add Dept
+          </button>
         </form>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {departments.map((d) => (
+        <div className="grid md:grid-cols-3 gap-4">
+          {data.departments.map((d) => (
             <div
               key={d.id}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between space-y-4"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex items-start justify-between gap-3"
             >
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-mono font-semibold text-blue-700 dark:text-blue-400">{d.code}</span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await deleteDoc(doc(db, 'departments', d.id));
-                      } catch (err) {
-                        handleFirestoreError(err, OperationType.DELETE, `departments/${d.id}`);
-                      }
-                    }}
-                    aria-label="Delete department"
-                    className="p-1 text-slate-400 hover:text-red-600"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+              <div className="space-y-1">
+                <div className="text-xs font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+                  {d.code} · Intake {d.intake}
                 </div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white font-display mt-1">{d.name}</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">HOD: {d.hodName}</p>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {d.name}
+                </h3>
+                <p className="text-xs text-slate-500">HOD: {d.hodName}</p>
+                {d.building && <p className="text-xs text-slate-400">{d.building}</p>}
               </div>
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 flex justify-between font-mono tabular-nums">
-                <span>{d.building}</span>
-                <span>Intake {d.intake}</span>
-              </div>
+              <button
+                type="button"
+                onClick={() => deleteDoc(doc(db, 'departments', d.id))}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
             </div>
           ))}
         </div>
@@ -667,130 +560,92 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     );
   }
 
-  // --- COURSE MANAGEMENT ---
   if (section === 'courses') {
     return (
       <div className="space-y-6">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Course Management
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Define curriculum courses, credit weightage, semester mapping, and faculty instructors.
-          </p>
-        </div>
-
         <form
           onSubmit={handleAddCourse}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 grid sm:grid-cols-6 gap-3 items-end"
         >
           <input
             type="text"
             required
-            value={crsCode}
-            onChange={(e) => setCrsCode(e.target.value)}
-            placeholder="Code (CS505)"
-            className="px-3 py-2 text-sm font-mono uppercase bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            value={courseCode}
+            onChange={(e) => setCourseCode(e.target.value)}
+            placeholder="Code (CS509)"
+            className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           />
           <input
             type="text"
             required
-            value={crsTitle}
-            onChange={(e) => setCrsTitle(e.target.value)}
+            value={courseTitle}
+            onChange={(e) => setCourseTitle(e.target.value)}
             placeholder="Course Title"
-            className="lg:col-span-2 px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            className="sm:col-span-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           />
           <select
-            value={crsDept}
-            onChange={(e) => setCrsDept(e.target.value)}
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            value={courseDept}
+            onChange={(e) => setCourseDept(e.target.value)}
+            className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           >
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>{d.code}</option>
+            {data.departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.code}
+              </option>
             ))}
           </select>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              type="number"
-              min={1}
-              max={10}
-              value={crsSem}
-              onChange={(e) => setCrsSem(Number(e.target.value))}
-              placeholder="Sem"
-              className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-            <input
-              type="number"
-              min={1}
-              max={10}
-              value={crsCredits}
-              onChange={(e) => setCrsCredits(Number(e.target.value))}
-              placeholder="Credits"
-              className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-          </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              required
-              value={crsFacName}
-              onChange={(e) => setCrsFacName(e.target.value)}
-              placeholder="Instructor"
-              className="flex-1 min-w-0 px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-            <button
-              type="submit"
-              className="px-3.5 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg shrink-0"
-            >
-              Add
-            </button>
-          </div>
+          <input
+            type="text"
+            value={courseFaculty}
+            onChange={(e) => setCourseFaculty(e.target.value)}
+            placeholder="Faculty Name"
+            className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            Add Course
+          </button>
         </form>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-6 py-3 font-medium">Code</th>
-                  <th className="px-6 py-3 font-medium">Course Title</th>
-                  <th className="px-6 py-3 font-medium">Department</th>
-                  <th className="px-6 py-3 font-medium">Instructor</th>
-                  <th className="px-6 py-3 font-medium text-right">Credits / Sem</th>
-                  <th className="px-6 py-3 font-medium text-right">Action</th>
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4">Code</th>
+                  <th className="py-3 px-4">Course Title</th>
+                  <th className="py-3 px-4">Department</th>
+                  <th className="py-3 px-4">Credits</th>
+                  <th className="py-3 px-4">Faculty</th>
+                  <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {courses.map((c) => {
-                  const deptCode = departments.find((d) => d.id === c.departmentId)?.code ?? c.departmentId;
-                  return (
-                    <tr key={c.id}>
-                      <td className="px-6 py-3.5 font-mono text-xs font-semibold text-blue-700 dark:text-blue-400">{c.code}</td>
-                      <td className="px-6 py-3.5 font-medium text-slate-900 dark:text-white">{c.title}</td>
-                      <td className="px-6 py-3.5 text-xs">{deptCode}</td>
-                      <td className="px-6 py-3.5 text-xs text-slate-600 dark:text-slate-300">{c.facultyName}</td>
-                      <td className="px-6 py-3.5 text-right font-mono tabular-nums text-xs">
-                        {c.credits} cr · Sem {c.semester}
-                      </td>
-                      <td className="px-6 py-3.5 text-right">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await deleteDoc(doc(db, 'courses', c.id));
-                            } catch (err) {
-                              handleFirestoreError(err, OperationType.DELETE, `courses/${c.id}`);
-                            }
-                          }}
-                          aria-label="Delete course"
-                          className="p-1.5 text-slate-400 hover:text-red-600"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {data.courses.map((c) => (
+                  <tr key={c.id}>
+                    <td className="py-3 px-4 font-mono text-xs font-semibold">{c.code}</td>
+                    <td className="py-3 px-4 font-medium">{c.title}</td>
+                    <td className="py-3 px-4 text-xs">
+                      {data.departments.find((d) => d.id === c.departmentId)?.code || c.departmentId}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs tabular-nums">
+                      {c.credits} cr · Sem {c.semester}
+                    </td>
+                    <td className="py-3 px-4 text-xs">{c.facultyName}</td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => deleteDoc(doc(db, 'courses', c.id))}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -799,44 +654,165 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     );
   }
 
-  // --- REPORTS & ANALYTICS ---
+  // Reports & Analytics OR Admin Dashboard
+  const deptBars = data.departments.map((d) => ({
+    label: d.code,
+    sublabel: d.name,
+    value: Math.round((d.intake / 200) * 100),
+  }));
+  const courseAttData = data.courses.map((c) => {
+    const recs = data.attendance.filter((a) => a.courseId === c.id);
+    const ok = recs.filter((a) => a.status === 'present' || a.status === 'late').length;
+    return {
+      label: c.code,
+      value: recs.length > 0 ? Math.round((ok / recs.length) * 100) : 100,
+    };
+  });
+
+  if (section === 'reports') {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Institutional Reports & Analytics
+            </h2>
+            <p className="text-xs text-slate-500">
+              Live department intake, attendance metrics, and downloadable CSV academic rosters
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={exportCsvReport}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+          >
+            <Download className="w-4 h-4" />
+            Export Student Roster CSV
+          </button>
+        </div>
+
+        <div className="grid lg:grid-cols-2 gap-6">
+          <HorizontalBarChart
+            title="Department Capacity Utilization"
+            subtitle="Percentage of 200-seat benchmark per department"
+            data={deptBars}
+          />
+          <TrendAreaChart
+            title="Attendance Rate Across Courses"
+            subtitle="Percentage of sessions attended"
+            points={courseAttData}
+            unit="%"
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Institutional Reports & Analytics
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Departmental metrics, examination averages, attendance trends, and CSV export.
-          </p>
-        </div>
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <button
           type="button"
-          onClick={handleExportCsv}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
+          onClick={() => setSection('students')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
         >
-          <Download className="w-4 h-4" />
-          Download Student Roster CSV
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Students Enrolled</span>
+            <GraduationCap className="w-4 h-4 text-indigo-600" />
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-2">{data.students.length}</div>
+          <div className="text-xs text-slate-500 mt-1">Manage student directory →</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSection('faculty')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Faculty Roster</span>
+            <Users className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-2">{data.faculty.length}</div>
+          <div className="text-xs text-slate-500 mt-1">Manage faculty & office hours →</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSection('departments')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Departments & Courses</span>
+            <Building2 className="w-4 h-4 text-indigo-600" />
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-2">
+            {data.departments.length} / {data.courses.length}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">Academic units & curriculum →</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSection('reports')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Placement Drives & Leaves</span>
+            <UserCheck className="w-4 h-4 text-amber-500" />
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-2">
+            {data.placements.length} / {data.leaves.filter((l) => l.status === 'Pending').length}
+          </div>
+          <div className="text-xs text-indigo-600 dark:text-indigo-400 mt-1 font-medium">
+            Open Reports & CSV Export →
+          </div>
         </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid lg:grid-cols-2 gap-6">
         <HorizontalBarChart
-          title="Course Attendance Compliance"
-          subtitle="Institution target 75%"
-          threshold={75}
-          items={courses.map((c) => {
-            const logs = attendance.filter((a) => a.courseId === c.id);
-            const ok = logs.filter((a) => a.status === 'present' || a.status === 'late').length;
-            return {
-              label: `${c.code} · ${c.title}`,
-              value: logs.length > 0 ? Math.round((ok / logs.length) * 100) : 100,
-            };
-          })}
+          title="Department Intake Distribution"
+          subtitle="Seat capacity across college departments"
+          data={deptBars}
         />
-        <CoursePerformanceSvg title="Average Marks Across Courses" points={courseScoreAverages} />
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-indigo-600" />
+              Administration Shortcuts
+            </h3>
+            <button
+              type="button"
+              onClick={exportCsvReport}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            {[
+              { sec: 'timetable' as PortalSection, label: 'Timetable Builder', desc: 'Assign rooms and lecture hours' },
+              { sec: 'notices' as PortalSection, label: 'Notice Management', desc: 'Publish pinned campus circulars' },
+              { sec: 'placements' as PortalSection, label: 'Placement Cell', desc: 'Post hiring drives & CGPA cutoffs' },
+              { sec: 'events' as PortalSection, label: 'Event Management', desc: 'Create college fests & track RSVPs' },
+            ].map((item) => (
+              <button
+                key={item.sec}
+                type="button"
+                onClick={() => setSection(item.sec)}
+                className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-indigo-400 text-left"
+              >
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {item.label}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">{item.desc}</div>
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );
-};
+}

@@ -1,17 +1,18 @@
 import { useEffect, useState } from 'react';
+import { type User } from 'firebase/auth';
 import {
   collection,
   doc,
   getDoc,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
   where,
+  type Query,
+  type DocumentData,
 } from 'firebase/firestore';
-import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db } from '../firebase';
 import { BOOTSTRAP_ADMIN_EMAIL, seedCampusDatabase, STUDENT_AVATAR } from '../services/seedService';
 import type {
   Assignment,
@@ -34,10 +35,15 @@ import type {
   Submission,
   TimetableSlot,
   UserAccount,
+  UserRole,
 } from '../types';
 
-export interface CampusState {
+export interface CampusDataState {
   account: UserAccount | null;
+  accountLoading: boolean;
+  dataLoading: boolean;
+  dataError: string | null;
+  isBootstrapAdmin: boolean;
   departments: Department[];
   courses: Course[];
   students: StudentRecord[];
@@ -57,310 +63,310 @@ export interface CampusState {
   placements: PlacementDrive[];
   placementApplications: PlacementApplication[];
   notifications: NotificationItem[];
-  loading: boolean;
-  error: string | null;
 }
 
-export function useCampusData(user: User | null, authReady: boolean): CampusState {
-  const [account, setAccount] = useState<UserAccount | null>(null);
-  const [departments, setDepartments] = useState<Department[]>([]);
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [students, setStudents] = useState<StudentRecord[]>([]);
-  const [faculty, setFaculty] = useState<FacultyRecord[]>([]);
-  const [timetable, setTimetable] = useState<TimetableSlot[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [qrSessions, setQrSessions] = useState<QrSession[]>([]);
-  const [assignments, setAssignments] = useState<Assignment[]>([]);
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [materials, setMaterials] = useState<StudyMaterial[]>([]);
-  const [marks, setMarks] = useState<ExamMark[]>([]);
-  const [notices, setNotices] = useState<Notice[]>([]);
-  const [messages, setMessages] = useState<FacultyMessage[]>([]);
-  const [leaves, setLeaves] = useState<LeaveApplication[]>([]);
-  const [events, setEvents] = useState<CampusEvent[]>([]);
-  const [eventRegistrations, setEventRegistrations] = useState<EventRegistration[]>([]);
-  const [placements, setPlacements] = useState<PlacementDrive[]>([]);
-  const [placementApplications, setPlacementApplications] = useState<PlacementApplication[]>([]);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+const EMPTY_STATE: Omit<CampusDataState, 'account' | 'accountLoading' | 'dataLoading' | 'dataError' | 'isBootstrapAdmin'> = {
+  departments: [],
+  courses: [],
+  students: [],
+  faculty: [],
+  timetable: [],
+  attendance: [],
+  qrSessions: [],
+  assignments: [],
+  submissions: [],
+  materials: [],
+  marks: [],
+  notices: [],
+  messages: [],
+  leaves: [],
+  events: [],
+  eventRegistrations: [],
+  placements: [],
+  placementApplications: [],
+  notifications: [],
+};
 
+export function useCampusData(authUser: User | null): CampusDataState {
+  const [account, setAccount] = useState<UserAccount | null>(null);
+  const [accountLoading, setAccountLoading] = useState<boolean>(false);
+  const [dataLoading, setDataLoading] = useState<boolean>(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [collections, setCollections] = useState(EMPTY_STATE);
+
+  const isBootstrapAdmin = Boolean(
+    authUser?.emailVerified && authUser.email === BOOTSTRAP_ADMIN_EMAIL
+  );
+
+  // 1. Provision / sync user account + admin marker + seed campus dataset
   useEffect(() => {
-    if (!authReady) return;
-    if (!user) {
+    if (!authUser) {
       setAccount(null);
-      setLoading(false);
+      setAccountLoading(false);
+      setCollections(EMPTY_STATE);
       return;
     }
 
     let cancelled = false;
-    let unsubscribers: Array<() => void> = [];
+    setAccountLoading(true);
+    setDataError(null);
 
-    async function bootstrapAndSubscribe(currentUser: User) {
-      setLoading(true);
-      setError(null);
+    const userRef = doc(db, 'users', authUser.uid);
+
+    async function ensureUserAndSeed() {
       try {
-        const userRef = doc(db, 'users', currentUser.uid);
-        const snap = await getDoc(userRef);
-        const isBootstrap = currentUser.email === BOOTSTRAP_ADMIN_EMAIL && currentUser.emailVerified;
-
-        let resolvedAccount: UserAccount;
-        if (!snap.exists()) {
-          const newAccount: UserAccount = {
-            uid: currentUser.uid,
-            email: currentUser.email ?? 'member@campusconnect.edu',
-            displayName: (currentUser.displayName ?? (isBootstrap ? 'Campus Administrator' : 'Campus Student')).slice(0, 120),
-            role: isBootstrap ? 'admin' : 'student',
-            departmentId: 'dept_cse',
-            rollOrEmployeeId: isBootstrap ? 'ADM-001' : `STU-${currentUser.uid.slice(0, 6).toUpperCase()}`,
-            semester: 5,
-            section: 'A',
-            phone: '+91 98450 11220',
-            bio: isBootstrap
-              ? 'Institution Administrator overseeing academic operations, departments, and student services.'
-              : 'Undergraduate Computer Science student.',
-            avatarUrl: (currentUser.photoURL || STUDENT_AVATAR).slice(0, 900),
-          };
-          await setDoc(userRef, {
-            ...newAccount,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          resolvedAccount = newAccount;
-        } else {
-          resolvedAccount = snap.data() as UserAccount;
-        }
-
-        if (isBootstrap) {
-          const adminRef = doc(db, 'admins', currentUser.uid);
+        if (isBootstrapAdmin) {
+          const adminRef = doc(db, 'admins', authUser!.uid);
           const adminSnap = await getDoc(adminRef);
           if (!adminSnap.exists()) {
             await setDoc(adminRef, {
-              uid: currentUser.uid,
-              email: currentUser.email ?? BOOTSTRAP_ADMIN_EMAIL,
+              uid: authUser!.uid,
+              email: authUser!.email || BOOTSTRAP_ADMIN_EMAIL,
               grantedAt: serverTimestamp(),
             });
           }
-          await seedCampusDatabase(currentUser.uid);
+          await seedCampusDatabase(authUser!.uid);
         }
 
-        if (cancelled) return;
-        setAccount(resolvedAccount);
+        const userSnap = await getDoc(userRef);
+        if (!userSnap.exists()) {
+          const defaultRole: UserRole = isBootstrapAdmin ? 'admin' : 'student';
+          const safeName = (authUser!.displayName || authUser!.email?.split('@')[0] || 'Campus Member').slice(0, 120);
+          const safeAvatar = (authUser!.photoURL || STUDENT_AVATAR).slice(0, 900);
 
-        const isPrivileged = resolvedAccount.role === 'admin' || resolvedAccount.role === 'faculty' || isBootstrap;
-
-        const subscribe = <T,>(
-          qRef: ReturnType<typeof query> | ReturnType<typeof collection>,
-          path: string,
-          setter: (items: T[]) => void
-        ) => {
-          const unsub = onSnapshot(
-            qRef,
-            (snapshot) => {
-              const items = snapshot.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
-              setter(items);
-            },
-            (err) => {
-              try {
-                handleFirestoreError(err, OperationType.LIST, path);
-              } catch (wrapped) {
-                setError(wrapped instanceof Error ? wrapped.message : String(wrapped));
-              }
-            }
-          );
-          unsubscribers.push(unsub);
-        };
-
-        // Account live listener
-        unsubscribers.push(
-          onSnapshot(
-            userRef,
-            (docSnap) => {
-              if (docSnap.exists()) {
-                setAccount(docSnap.data() as UserAccount);
-              }
-            },
-            (err) => {
-              try {
-                handleFirestoreError(err, OperationType.GET, `users/${currentUser.uid}`);
-              } catch (wrapped) {
-                setError(wrapped instanceof Error ? wrapped.message : String(wrapped));
-              }
-            }
-          )
-        );
-
-        // Public-to-campus institutional collections
-        subscribe<Department>(collection(db, 'departments'), 'departments', setDepartments);
-        subscribe<Course>(collection(db, 'courses'), 'courses', setCourses);
-        subscribe<FacultyRecord>(collection(db, 'facultyDirectory'), 'facultyDirectory', setFaculty);
-        subscribe<TimetableSlot>(collection(db, 'timetable'), 'timetable', setTimetable);
-        subscribe<StudyMaterial>(
-          query(collection(db, 'studyMaterials'), orderBy('createdAt', 'desc')),
-          'studyMaterials',
-          setMaterials
-        );
-        subscribe<Notice>(query(collection(db, 'notices'), orderBy('createdAt', 'desc')), 'notices', setNotices);
-        subscribe<CampusEvent>(query(collection(db, 'events'), orderBy('date', 'asc')), 'events', setEvents);
-        subscribe<PlacementDrive>(collection(db, 'placements'), 'placements', setPlacements);
-
-        // Conditional RBAC-scoped queries
-        subscribe<StudentRecord>(
-          isPrivileged
-            ? collection(db, 'studentDirectory')
-            : query(collection(db, 'studentDirectory'), where('uid', '==', currentUser.uid)),
-          'studentDirectory',
-          setStudents
-        );
-
-        subscribe<QrSession>(
-          isPrivileged
-            ? collection(db, 'qrSessions')
-            : query(collection(db, 'qrSessions'), where('active', '==', true)),
-          'qrSessions',
-          setQrSessions
-        );
-
-        subscribe<Assignment>(
-          isPrivileged
-            ? collection(db, 'assignments')
-            : query(collection(db, 'assignments'), where('published', '==', true)),
-          'assignments',
-          setAssignments
-        );
-
-        subscribe<AttendanceRecord>(
-          isPrivileged
-            ? collection(db, 'attendance')
-            : query(collection(db, 'attendance'), where('studentUid', '==', currentUser.uid)),
-          'attendance',
-          setAttendance
-        );
-
-        subscribe<Submission>(
-          isPrivileged
-            ? collection(db, 'submissions')
-            : query(collection(db, 'submissions'), where('studentUid', '==', currentUser.uid)),
-          'submissions',
-          setSubmissions
-        );
-
-        subscribe<ExamMark>(
-          isPrivileged
-            ? collection(db, 'marks')
-            : query(collection(db, 'marks'), where('studentUid', '==', currentUser.uid)),
-          'marks',
-          setMarks
-        );
-
-        subscribe<LeaveApplication>(
-          isPrivileged
-            ? collection(db, 'leaves')
-            : query(collection(db, 'leaves'), where('applicantUid', '==', currentUser.uid)),
-          'leaves',
-          setLeaves
-        );
-
-        subscribe<EventRegistration>(
-          isPrivileged
-            ? collection(db, 'eventRegistrations')
-            : query(collection(db, 'eventRegistrations'), where('userUid', '==', currentUser.uid)),
-          'eventRegistrations',
-          setEventRegistrations
-        );
-
-        subscribe<PlacementApplication>(
-          resolvedAccount.role === 'admin' || isBootstrap
-            ? collection(db, 'placementApplications')
-            : query(collection(db, 'placementApplications'), where('studentUid', '==', currentUser.uid)),
-          'placementApplications',
-          setPlacementApplications
-        );
-
-        subscribe<FacultyMessage>(
-          isBootstrap || resolvedAccount.role === 'admin'
-            ? collection(db, 'messages')
-            : query(collection(db, 'messages'), where('senderUid', '==', currentUser.uid)),
-          'messages',
-          (sent) => {
-            if (isBootstrap || resolvedAccount.role === 'admin') {
-              setMessages(sent);
-            } else {
-              setMessages((prev) => {
-                const map = new Map<string, FacultyMessage>();
-                for (const m of prev) map.set(m.id, m);
-                for (const m of sent) map.set(m.id, m);
-                return Array.from(map.values());
-              });
-            }
-          }
-        );
-
-        if (!isBootstrap && resolvedAccount.role !== 'admin') {
-          subscribe<FacultyMessage>(
-            query(collection(db, 'messages'), where('receiverUid', '==', currentUser.uid)),
-            'messages',
-            (received) => {
-              setMessages((prev) => {
-                const map = new Map<string, FacultyMessage>();
-                for (const m of prev) map.set(m.id, m);
-                for (const m of received) map.set(m.id, m);
-                return Array.from(map.values());
-              });
-            }
-          );
+          const newAccount: UserAccount = {
+            uid: authUser!.uid,
+            email: (authUser!.email || 'member@campusconnect.edu').slice(0, 200),
+            displayName: safeName,
+            role: defaultRole,
+            departmentId: 'dept_cse',
+            rollOrEmployeeId: isBootstrapAdmin ? 'ADM-001' : `CC-${authUser!.uid.slice(0, 6).toUpperCase()}`,
+            semester: 5,
+            section: 'A',
+            phone: '+91 98450 22190',
+            bio: isBootstrapAdmin
+              ? 'CampusConnect Academic Coordinator & Portal Administrator.'
+              : 'Undergraduate student in Computer Science & Engineering.',
+            avatarUrl: safeAvatar,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(userRef, newAccount);
         }
-
-        subscribe<NotificationItem>(
-          isBootstrap || resolvedAccount.role === 'admin'
-            ? collection(db, 'notifications')
-            : query(collection(db, 'notifications'), where('broadcast', '==', true)),
-          'notifications',
-          setNotifications
-        );
-
-        setLoading(false);
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
-          setLoading(false);
+          setDataError(err instanceof Error ? err.message : 'Unable to initialize campus account.');
+          setAccountLoading(false);
         }
       }
     }
 
-    bootstrapAndSubscribe(user);
+    ensureUserAndSeed();
+
+    const unsubUser = onSnapshot(
+      userRef,
+      (snap) => {
+        if (cancelled) return;
+        if (snap.exists()) {
+          setAccount(snap.data() as UserAccount);
+          setAccountLoading(false);
+        }
+      },
+      (err) => {
+        if (!cancelled) {
+          setDataError(err.message);
+          setAccountLoading(false);
+        }
+      }
+    );
 
     return () => {
       cancelled = true;
-      for (const unsub of unsubscribers) {
-        unsub();
-      }
-      unsubscribers = [];
+      unsubUser();
     };
-  }, [user, authReady]);
+  }, [authUser, isBootstrapAdmin]);
+
+  // 2. Subscribe to CampusConnect Firestore collections with role-aware queries
+  useEffect(() => {
+    if (!authUser || !account) return;
+
+    setDataLoading(true);
+    const uid = authUser.uid;
+    const isPrivileged = isBootstrapAdmin || account.role === 'admin' || account.role === 'faculty';
+    const isAdminOnly = isBootstrapAdmin || account.role === 'admin';
+
+    const unsubs: Array<() => void> = [];
+
+    const subscribe = <T extends { id: string }>(
+      key: keyof typeof EMPTY_STATE,
+      q: Query<DocumentData>
+    ) => {
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const items = snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
+          setCollections((prev) => ({ ...prev, [key]: items }));
+          setDataLoading(false);
+        },
+        (err) => {
+          console.error(`Firestore subscription error on ${key}:`, err);
+          setDataLoading(false);
+        }
+      );
+      unsubs.push(unsub);
+    };
+
+    // Institutional catalogs (readable by all verified campus accounts)
+    subscribe<Department>('departments', query(collection(db, 'departments')));
+    subscribe<Course>('courses', query(collection(db, 'courses')));
+    subscribe<FacultyRecord>('faculty', query(collection(db, 'facultyDirectory')));
+    subscribe<TimetableSlot>('timetable', query(collection(db, 'timetable')));
+    subscribe<StudyMaterial>('materials', query(collection(db, 'studyMaterials')));
+    subscribe<Notice>('notices', query(collection(db, 'notices')));
+    subscribe<CampusEvent>('events', query(collection(db, 'events')));
+    subscribe<PlacementDrive>('placements', query(collection(db, 'placements')));
+
+    // Role-scoped queries
+    subscribe<QrSession>(
+      'qrSessions',
+      isPrivileged
+        ? query(collection(db, 'qrSessions'))
+        : query(collection(db, 'qrSessions'), where('active', '==', true))
+    );
+
+    subscribe<Assignment>(
+      'assignments',
+      isPrivileged
+        ? query(collection(db, 'assignments'))
+        : query(collection(db, 'assignments'), where('published', '==', true))
+    );
+
+    subscribe<StudentRecord>(
+      'students',
+      isPrivileged
+        ? query(collection(db, 'studentDirectory'))
+        : query(collection(db, 'studentDirectory'), where('uid', '==', uid))
+    );
+
+    subscribe<AttendanceRecord>(
+      'attendance',
+      isPrivileged
+        ? query(collection(db, 'attendance'))
+        : query(collection(db, 'attendance'), where('studentUid', '==', uid))
+    );
+
+    subscribe<Submission>(
+      'submissions',
+      isPrivileged
+        ? query(collection(db, 'submissions'))
+        : query(collection(db, 'submissions'), where('studentUid', '==', uid))
+    );
+
+    subscribe<ExamMark>(
+      'marks',
+      isPrivileged
+        ? query(collection(db, 'marks'))
+        : query(collection(db, 'marks'), where('studentUid', '==', uid))
+    );
+
+    subscribe<LeaveApplication>(
+      'leaves',
+      isPrivileged
+        ? query(collection(db, 'leaves'))
+        : query(collection(db, 'leaves'), where('applicantUid', '==', uid))
+    );
+
+    subscribe<EventRegistration>(
+      'eventRegistrations',
+      isPrivileged
+        ? query(collection(db, 'eventRegistrations'))
+        : query(collection(db, 'eventRegistrations'), where('userUid', '==', uid))
+    );
+
+    subscribe<PlacementApplication>(
+      'placementApplications',
+      isAdminOnly
+        ? query(collection(db, 'placementApplications'))
+        : query(collection(db, 'placementApplications'), where('studentUid', '==', uid))
+    );
+
+    // Messages: privileged admins read all; others merge sent + received
+    if (isAdminOnly) {
+      subscribe<FacultyMessage>('messages', query(collection(db, 'messages')));
+    } else {
+      let sentDocs: FacultyMessage[] = [];
+      let recvDocs: FacultyMessage[] = [];
+      const mergeMessages = () => {
+        const map = new Map<string, FacultyMessage>();
+        [...sentDocs, ...recvDocs].forEach((m) => map.set(m.id, m));
+        setCollections((prev) => ({ ...prev, messages: Array.from(map.values()) }));
+      };
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'messages'), where('senderUid', '==', uid)),
+          (snap) => {
+            sentDocs = snap.docs.map((d) => ({ ...(d.data() as FacultyMessage), id: d.id }));
+            mergeMessages();
+          },
+          (err) => console.error('Messages sent subscription error:', err)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'messages'), where('receiverUid', '==', uid)),
+          (snap) => {
+            recvDocs = snap.docs.map((d) => ({ ...(d.data() as FacultyMessage), id: d.id }));
+            mergeMessages();
+          },
+          (err) => console.error('Messages recv subscription error:', err)
+        )
+      );
+    }
+
+    // Notifications: privileged read all; others merge personal + broadcast
+    if (isAdminOnly) {
+      subscribe<NotificationItem>('notifications', query(collection(db, 'notifications')));
+    } else {
+      let personalNotifs: NotificationItem[] = [];
+      let broadcastNotifs: NotificationItem[] = [];
+      const mergeNotifs = () => {
+        const map = new Map<string, NotificationItem>();
+        [...personalNotifs, ...broadcastNotifs].forEach((n) => map.set(n.id, n));
+        setCollections((prev) => ({ ...prev, notifications: Array.from(map.values()) }));
+      };
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'notifications'), where('recipientUid', '==', uid)),
+          (snap) => {
+            personalNotifs = snap.docs.map((d) => ({ ...(d.data() as NotificationItem), id: d.id }));
+            mergeNotifs();
+          },
+          (err) => console.error('Notifications personal subscription error:', err)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'notifications'), where('broadcast', '==', true)),
+          (snap) => {
+            broadcastNotifs = snap.docs.map((d) => ({ ...(d.data() as NotificationItem), id: d.id }));
+            mergeNotifs();
+          },
+          (err) => console.error('Notifications broadcast subscription error:', err)
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authUser, account, isBootstrapAdmin]);
 
   return {
     account,
-    departments,
-    courses,
-    students,
-    faculty,
-    timetable,
-    attendance,
-    qrSessions,
-    assignments,
-    submissions,
-    materials,
-    marks,
-    notices,
-    messages,
-    leaves,
-    events,
-    eventRegistrations,
-    placements,
-    placementApplications,
-    notifications,
-    loading,
-    error,
+    accountLoading,
+    dataLoading,
+    dataError,
+    isBootstrapAdmin,
+    ...collections,
   };
 }

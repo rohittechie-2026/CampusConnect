@@ -1,23 +1,18 @@
 # CampusConnect Security Specification
 
-## 1. Data Invariants
-1. A user account in `/users/{userId}` can only be created by the verified owner (`request.auth.uid == userId`), and non-admin users cannot self-assign `faculty` or `admin` roles.
-2. Only verified Administrators (`isAdmin()`) can create/delete departments, courses, faculty directory entries, timetable slots, placement drives, and manage `/admins/{adminId}`.
-3. Faculty (`isFaculty()`) or Admins (`isAdmin()`) can create/update assignments, QR attendance sessions, attendance records, study materials, and examination marks.
-4. Students can only read their own attendance, submissions, exam marks, leave applications, placement applications, and personal notifications; they cannot modify grades, marks, or leave approval status.
-5. All document IDs must match `^[a-zA-Z0-9_\-]+$` and stay within 128 characters. All strings enforce strict maxLength bounds.
-6. Every write enforces `request.auth.token.email_verified == true` and strict key allowlists (`hasAll` + `hasOnly` on create, `affectedKeys().hasOnly(...)` on update).
+## 1. Authentication & Role Model
+- **Identity Provider**: Firebase Authentication with verified Google OAuth (`email_verified == true` enforced in both `firestore.rules` and `server.ts` `/api/ai/*` middleware).
+- **Roles**: `student`, `faculty`, `admin`.
+- **Bootstrap Admin**: `rsairohit2026@gmail.com` is recognized by `isBootstrapAdmin()` in `firestore.rules` and automatically provisioned with an `admins/{uid}` marker on sign-in.
+- **Role Escalation Prevention**: Users can self-provision `/users/{uid}` only with `role: 'student'` unless they are already an admin. Profile self-updates are restricted to `displayName`, `phone`, `bio`, `avatarUrl`, and `updatedAt`.
 
-## 2. Dirty Dozen Attack Payloads (Expected: PERMISSION_DENIED)
-1. **Unauthenticated read/write**: Any read or write with `request.auth == null`.
-2. **Unverified email write**: `request.auth.token.email_verified == false` attempting to create a submission or notice.
-3. **Self-assigned Admin privilege escalation**: Non-admin user creating `/users/{uid}` with `role: "admin"`.
-4. **Role tampering on profile update**: Student updating `/users/{uid}` changing `role` from `"student"` to `"faculty"`.
-5. **Shadow field injection**: Creating a `/notices/{id}` with extra ghost field `isVerified: true`.
-6. **ID poisoning**: Creating `/departments/../../etc/passwd` or a 500-char document ID.
-7. **PII scraping**: Student calling `list` on `/users` to enumerate other students' emails and phone numbers.
-8. **Cross-student submission forgery**: Student A creating `/submissions/{id}` with `studentUid: "student_B_uid"`.
-9. **Self-grading exploit**: Student updating `/submissions/{id}` changing `marksAwarded: 100, status: "graded"`.
-10. **Leave self-approval**: Student updating `/leaves/{id}` changing `status: "Approved"`.
-11. **Exam marks tampering**: Student creating or updating `/marks/{id}` to raise their `externalMarks`.
-12. **Timestamp / owner spoofing**: Updating `/notices/{id}` and mutating `authorUid` or `createdAt`.
+## 2. Firestore Access Control Summary
+- **Global Default Deny**: `match /{document=**} { allow read, write: if false; }` at root.
+- **Institutional Catalogs** (`departments`, `courses`, `facultyDirectory`, `timetable`, `studyMaterials`, `notices`, `events`, `placements`): Readable by verified users; writable only by admins (or faculty for course materials, notices, and events).
+- **PII & Academic Records** (`studentDirectory`, `attendance`, `submissions`, `marks`, `leaves`, `messages`, `eventRegistrations`, `placementApplications`, `notifications`): Students can list/read only their own records (plus broadcast notifications and active QR sessions / published assignments); faculty and admins can manage instructional records.
+- **QR Attendance Integrity**: Student QR self-check-in requires `method == 'qr'`, `status == 'present'`, and server-side verification that `qrSessions/{qrSessionId}.active == true` and matches `courseId`.
+
+## 3. Server-Side AI Proxy (`/api/ai/*`)
+- `GEMINI_API_KEY` stays strictly in server `process.env`.
+- Requests to `/api/ai/study-assistant` and `/api/ai/plagiarism-check` require a valid Firebase ID token verified via `identitytoolkit.googleapis.com/v1/accounts:lookup`.
+- All request payloads are length-bounded and sanitized before forwarding to Gemini (`gemini-4-hydrogen`).

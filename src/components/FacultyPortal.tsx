@@ -1,46 +1,42 @@
 import React, { useMemo, useState } from 'react';
+import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   BookOpen,
-  Check,
-  FileCheck2,
+  CheckCircle2,
+  ClipboardCheck,
+  FilePlus2,
+  GraduationCap,
+  Loader2,
   Plus,
   QrCode,
   ShieldAlert,
-  Trash2,
+  Sparkles,
   Users,
 } from 'lucide-react';
-import { QRCodeSVG } from 'qrcode.react';
-import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import type { CampusDataState } from '../hooks/useCampusData';
+import type { PortalSection, StudentRecord, Submission } from '../types';
 import { HorizontalBarChart } from './AnalyticsCharts';
-import type {
-  Assignment,
-  AttendanceRecord,
-  Course,
-  ExamMark,
-  FacultyMessage,
-  FacultyRecord,
-  LeaveApplication,
-  PortalSection,
-  QrSession,
-  StudentRecord,
-  StudyMaterial,
-  Submission,
-  UserAccount,
-} from '../types';
+import {
+  EventsView,
+  LeavesView,
+  NoticesView,
+  ProfileView,
+  TimetableView,
+} from './SharedModules';
 
 function makeId(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
 function computeGrade(total: number): string {
-  const pct = (total / 150) * 100;
-  if (pct >= 90) return 'O';
-  if (pct >= 80) return 'A+';
-  if (pct >= 70) return 'A';
-  if (pct >= 60) return 'B+';
-  if (pct >= 50) return 'B';
-  if (pct >= 40) return 'C';
+  if (total >= 135) return 'O';
+  if (total >= 120) return 'A+';
+  if (total >= 105) return 'A';
+  if (total >= 90) return 'B+';
+  if (total >= 75) return 'B';
+  if (total >= 60) return 'C';
   return 'F';
 }
 
@@ -53,84 +49,65 @@ interface PlagiarismResult {
   recommendations: string[];
 }
 
-interface FacultyPortalProps {
-  section: PortalSection;
-  onNavigate: (s: PortalSection) => void;
-  account: UserAccount;
-  courses: Course[];
-  students: StudentRecord[];
-  faculty: FacultyRecord[];
-  attendance: AttendanceRecord[];
-  qrSessions: QrSession[];
-  assignments: Assignment[];
-  submissions: Submission[];
-  materials: StudyMaterial[];
-  marks: ExamMark[];
-  leaves: LeaveApplication[];
-  messages: FacultyMessage[];
-}
-
-export const FacultyPortal: React.FC<FacultyPortalProps> = ({
+export function FacultyPortal({
   section,
-  onNavigate,
-  account,
-  courses,
-  students,
-  attendance,
-  qrSessions,
-  assignments,
-  submissions,
-  materials,
-  marks,
-  leaves,
-  messages,
-}) => {
-  const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id ?? '');
-  const [attDate, setAttDate] = useState(new Date().toISOString().slice(0, 10));
-  const [attDraft, setAttDraft] = useState<Record<string, 'present' | 'absent' | 'late'>>({});
-  const [attSavedMsg, setAttSavedMsg] = useState('');
+  setSection,
+  data,
+}: {
+  section: PortalSection;
+  setSection: (s: PortalSection) => void;
+  data: CampusDataState;
+}) {
+  const account = data.account!;
 
-  // Assignments & Plagiarism
-  const [showCreateAsgn, setShowCreateAsgn] = useState(false);
+  // Attendance & QR generator state (kept top-level per Rules of Hooks)
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
+  const [attDate, setAttDate] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [studentStatuses, setStudentStatuses] = useState<Record<string, 'present' | 'absent' | 'late'>>({});
+  const [savingRegister, setSavingRegister] = useState(false);
+  const [attFeedback, setAttFeedback] = useState<string | null>(null);
+  const [creatingQr, setCreatingQr] = useState(false);
+
+  const activeCourse = useMemo(
+    () => data.courses.find((c) => c.id === selectedCourseId) || data.courses[0] || null,
+    [data.courses, selectedCourseId]
+  );
+
+  // Assignment creation + plagiarism check + grading
   const [asgnTitle, setAsgnTitle] = useState('');
   const [asgnDesc, setAsgnDesc] = useState('');
-  const [asgnDue, setAsgnDue] = useState('2026-12-20');
+  const [asgnDue, setAsgnDue] = useState('2026-12-22');
   const [asgnMaxMarks, setAsgnMaxMarks] = useState(100);
-  const [plagiarismLoadingId, setPlagiarismLoadingId] = useState<string | null>(null);
+  const [creatingAsgn, setCreatingAsgn] = useState(false);
+
+  const [checkingSubId, setCheckingSubId] = useState<string | null>(null);
   const [plagiarismReports, setPlagiarismReports] = useState<Record<string, PlagiarismResult>>({});
+  const [plagiarismError, setPlagiarismError] = useState<string | null>(null);
   const [gradeInputs, setGradeInputs] = useState<Record<string, { marks: string; feedback: string }>>({});
 
-  // Materials
+  // Study material upload state
   const [matTitle, setMatTitle] = useState('');
-  const [matCategory, setMatCategory] = useState<StudyMaterial['category']>('Lecture Notes');
+  const [matCategory, setMatCategory] = useState<'Lecture Notes' | 'Lab Manual' | 'Reference' | 'Question Bank'>('Lecture Notes');
   const [matSummary, setMatSummary] = useState('');
-  const [matCourseId, setMatCourseId] = useState(courses[0]?.id ?? '');
+  const [matUrl, setMatUrl] = useState('');
+  const [savingMat, setSavingMat] = useState(false);
 
-  // Marks
-  const [markCourseId, setMarkCourseId] = useState(courses[0]?.id ?? '');
-  const [markStudentId, setMarkStudentId] = useState(students[0]?.id ?? '');
-  const [internalVal, setInternalVal] = useState(40);
-  const [externalVal, setExternalVal] = useState(80);
-  const [markSavedMsg, setMarkSavedMsg] = useState('');
+  // Marks entry state
+  const [markStudentId, setMarkStudentId] = useState<string>('');
+  const [internalInput, setInternalInput] = useState('42');
+  const [externalInput, setExternalInput] = useState('82');
+  const [savingMark, setSavingMark] = useState(false);
+  const [markFeedback, setMarkFeedback] = useState<string | null>(null);
 
-  // Student search & mentor notes
-  const [studentSearch, setStudentSearch] = useState('');
-  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
-  const [noteText, setNoteText] = useState('');
+  // Mentor notes edit state
+  const [mentorEdits, setMentorEdits] = useState<Record<string, string>>({});
+  const [mentorSavedId, setMentorSavedId] = useState<string | null>(null);
 
-  // Reply to student messages
-  const [replyText, setReplyText] = useState<Record<string, string>>({});
-
-  const activeCourse = courses.find((c) => c.id === selectedCourseId) ?? courses[0];
-  const ungradedCount = submissions.filter((s) => s.status !== 'graded').length;
-  const activeQrCount = qrSessions.filter((q) => q.active).length;
-  const pendingLeavesCount = leaves.filter((l) => l.status === 'Pending').length;
-
-  async function handleStartQrSession() {
-    if (!activeCourse) return;
+  const handleCreateQrSession = async () => {
+    if (!activeCourse || creatingQr) return;
+    setCreatingQr(true);
     const id = makeId('qr');
-    const token = `${activeCourse.code.slice(0, 3)}${Math.random().toString(36).slice(2, 5)}`.toUpperCase();
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const token = `${activeCourse.code.replace(/[^A-Z0-9]/gi, '').slice(0, 4).toUpperCase()}${Math.floor(10 + Math.random() * 89)}`;
     try {
       await setDoc(doc(db, 'qrSessions', id), {
         id,
@@ -140,33 +117,49 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
         token,
         date: attDate,
         facultyUid: account.uid,
-        facultyName: account.displayName,
+        facultyName: account.displayName.slice(0, 120),
         active: true,
-        expiresAt,
+        expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
         createdAt: serverTimestamp(),
       });
+      const notifId = makeId('notif');
+      await setDoc(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: account.uid,
+        broadcast: true,
+        title: `QR Attendance Open · ${activeCourse.code}`,
+        message: `${account.displayName} started QR check-in (${token}).`,
+        category: 'Attendance',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+      setAttFeedback(`Live QR session created (${token}) for ${activeCourse.code}.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `qrSessions/${id}`);
+    } finally {
+      setCreatingQr(false);
     }
-  }
+  };
 
-  async function handleToggleQr(qs: QrSession) {
+  const handleToggleQr = async (sessionId: string, active: boolean) => {
     try {
-      await updateDoc(doc(db, 'qrSessions', qs.id), {
-        active: !qs.active,
-        expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      await updateDoc(doc(db, 'qrSessions', sessionId), {
+        active: !active,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `qrSessions/${qs.id}`);
+      handleFirestoreError(err, OperationType.UPDATE, `qrSessions/${sessionId}`);
     }
-  }
+  };
 
-  async function handleSaveBatchAttendance() {
-    if (!activeCourse) return;
+  const handleSaveManualRegister = async () => {
+    if (!activeCourse || savingRegister || data.students.length === 0) return;
+    setSavingRegister(true);
+    setAttFeedback(null);
     try {
-      for (const stu of students) {
-        const status = attDraft[stu.id] ?? 'present';
-        const id = `att_${activeCourse.id}_${stu.id}_${attDate}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+      for (const stu of data.students) {
+        const status = studentStatuses[stu.id] || 'present';
+        const id = `att_${activeCourse.id}_${stu.id}_${attDate.replace(/-/g, '')}`;
         await setDoc(doc(db, 'attendance', id), {
           id,
           courseId: activeCourse.id,
@@ -174,7 +167,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
           courseTitle: activeCourse.title,
           studentId: stu.id,
           studentUid: stu.uid || stu.id,
-          studentName: stu.name,
+          studentName: stu.name.slice(0, 120),
           date: attDate,
           status,
           method: 'manual',
@@ -182,432 +175,366 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
           createdAt: serverTimestamp(),
         });
       }
-      setAttSavedMsg(`Saved attendance for ${students.length} students on ${attDate}.`);
-      setTimeout(() => setAttSavedMsg(''), 3000);
+      setAttFeedback(`Saved register for ${data.students.length} students in ${activeCourse.code}.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'attendance');
+    } finally {
+      setSavingRegister(false);
     }
-  }
+  };
 
-  async function handleCreateAssignment(e: React.FormEvent) {
+  const handlePublishAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCourse || !asgnTitle.trim()) return;
+    if (!activeCourse || asgnTitle.trim().length < 2 || asgnDesc.trim().length < 2 || creatingAsgn) return;
+    setCreatingAsgn(true);
     const id = makeId('asgn');
     try {
       await setDoc(doc(db, 'assignments', id), {
         id,
         courseId: activeCourse.id,
         courseCode: activeCourse.code,
-        title: asgnTitle.trim(),
-        description: asgnDesc.trim(),
+        title: asgnTitle.trim().slice(0, 180),
+        description: asgnDesc.trim().slice(0, 2000),
         dueDate: asgnDue,
-        maxMarks: Number(asgnMaxMarks) || 100,
+        maxMarks: Math.max(1, Math.min(500, Math.round(Number(asgnMaxMarks) || 100))),
         facultyUid: account.uid,
-        facultyName: account.displayName,
+        facultyName: account.displayName.slice(0, 120),
         published: true,
         createdAt: serverTimestamp(),
       });
       setAsgnTitle('');
       setAsgnDesc('');
-      setShowCreateAsgn(false);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `assignments/${id}`);
+    } finally {
+      setCreatingAsgn(false);
     }
-  }
+  };
 
-  async function handlePlagiarismCheck(sub: Submission) {
-    setPlagiarismLoadingId(sub.id);
+  const handleRunPlagiarismCheck = async (sub: Submission) => {
+    setCheckingSubId(sub.id);
+    setPlagiarismError(null);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) throw new Error('Authentication required.');
-      const peerTexts = submissions
-        .filter((other) => other.assignmentId === sub.assignmentId && other.id !== sub.id)
-        .map((other) => other.content);
-      const asgn = assignments.find((a) => a.id === sub.assignmentId);
-      const course = courses.find((c) => c.id === sub.courseId);
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) throw new Error('Authentication required.');
+      const asgn = data.assignments.find((a) => a.id === sub.assignmentId);
+      const course = data.courses.find((c) => c.id === sub.courseId);
+      const peers = data.submissions
+        .filter((s) => s.assignmentId === sub.assignmentId && s.id !== sub.id)
+        .map((s) => s.content);
 
       const res = await fetch('/api/ai/plagiarism-check', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
           submissionText: sub.content,
-          assignmentTitle: asgn?.title ?? 'Assignment',
-          courseTitle: course?.title ?? 'Coursework',
-          peerTexts,
+          assignmentTitle: asgn?.title || 'Assignment',
+          courseTitle: course?.title || 'Coursework',
+          peerTexts: peers,
         }),
       });
-      const data = (await res.json()) as PlagiarismResult & { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Plagiarism check failed.');
+      const result = (await res.json()) as PlagiarismResult & { error?: string };
+      if (!res.ok) throw new Error(result.error || 'Plagiarism check failed.');
 
-      setPlagiarismReports((prev) => ({ ...prev, [sub.id]: data }));
+      setPlagiarismReports((prev) => ({ ...prev, [sub.id]: result }));
       await updateDoc(doc(db, 'submissions', sub.id), {
-        plagiarismScore: Math.round(data.similarityScore),
-        plagiarismVerdict: `${data.originalityStatus}: ${data.verdict}`.slice(0, 480),
+        plagiarismScore: Math.max(0, Math.min(100, Math.round(result.similarityScore))),
+        plagiarismVerdict: `${result.originalityStatus}: ${result.verdict}`.slice(0, 500),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      console.error(err);
+      setPlagiarismError(err instanceof Error ? err.message : 'Unable to analyze submission.');
     } finally {
-      setPlagiarismLoadingId(null);
+      setCheckingSubId(null);
     }
-  }
+  };
 
-  async function handleGradeSubmission(sub: Submission) {
-    const draft = gradeInputs[sub.id];
-    const parsedMarks = Number(draft?.marks ?? sub.marksAwarded ?? 85);
-    const safeMarks = Number.isFinite(parsedMarks) ? Math.max(0, Math.min(500, Math.round(parsedMarks))) : 0;
-    const feedbackVal = (draft?.feedback ?? sub.feedback ?? 'Well structured submission.').trim();
+  const handleGradeSubmission = async (sub: Submission, maxMarks: number) => {
+    const entry = gradeInputs[sub.id];
+    const parsed = Number(entry?.marks ?? sub.marksAwarded ?? 0);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > maxMarks) return;
     try {
       await updateDoc(doc(db, 'submissions', sub.id), {
         status: 'graded',
-        marksAwarded: safeMarks,
-        feedback: feedbackVal,
+        marksAwarded: Math.round(parsed),
+        feedback: (entry?.feedback ?? sub.feedback ?? 'Reviewed and graded.').slice(0, 1000),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `submissions/${sub.id}`);
     }
-  }
+  };
 
-  async function handleUploadMaterial(e: React.FormEvent) {
+  const handleUploadMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
-    const course = courses.find((c) => c.id === matCourseId) ?? courses[0];
-    if (!course || !matTitle.trim()) return;
+    if (!activeCourse || matTitle.trim().length < 2 || matSummary.trim().length < 2 || savingMat) return;
+    setSavingMat(true);
     const id = makeId('mat');
     try {
       await setDoc(doc(db, 'studyMaterials', id), {
         id,
-        courseId: course.id,
-        courseCode: course.code,
-        title: matTitle.trim(),
+        courseId: activeCourse.id,
+        courseCode: activeCourse.code,
+        title: matTitle.trim().slice(0, 180),
         category: matCategory,
-        summary: matSummary.trim(),
-        resourceUrl: `https://campusconnect.edu/resources/${id}`,
+        summary: matSummary.trim().slice(0, 1000),
+        resourceUrl: matUrl.trim().slice(0, 400),
         uploadedByUid: account.uid,
-        uploadedByName: account.displayName,
+        uploadedByName: account.displayName.slice(0, 120),
         createdAt: serverTimestamp(),
       });
       setMatTitle('');
       setMatSummary('');
+      setMatUrl('');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `studyMaterials/${id}`);
+    } finally {
+      setSavingMat(false);
     }
-  }
+  };
 
-  async function handleSaveMark(e: React.FormEvent) {
+  const handleSaveMarks = async (e: React.FormEvent) => {
     e.preventDefault();
-    const course = courses.find((c) => c.id === markCourseId) ?? courses[0];
-    const student = students.find((s) => s.id === markStudentId) ?? students[0];
-    if (!course || !student) return;
-
-    const internal = Math.max(0, Math.min(50, Math.round(internalVal)));
-    const external = Math.max(0, Math.min(100, Math.round(externalVal)));
-    const total = internal + external;
+    const stu = data.students.find((s) => s.id === (markStudentId || data.students[0]?.id)) || data.students[0];
+    if (!activeCourse || !stu || savingMark) return;
+    const internal = Number(internalInput);
+    const external = Number(externalInput);
+    if (!Number.isFinite(internal) || !Number.isFinite(external)) return;
+    const safeInt = Math.max(0, Math.min(50, Math.round(internal)));
+    const safeExt = Math.max(0, Math.min(100, Math.round(external)));
+    const total = safeInt + safeExt;
     const grade = computeGrade(total);
-    const id = `mark_${course.id}_${student.id}`.replace(/[^a-zA-Z0-9_-]/g, '_');
 
+    setSavingMark(true);
+    setMarkFeedback(null);
+    const id = `mark_${activeCourse.id}_${stu.id}`;
     try {
       await setDoc(doc(db, 'marks', id), {
         id,
-        studentId: student.id,
-        studentUid: student.uid || student.id,
-        studentName: student.name,
-        courseId: course.id,
-        courseCode: course.code,
-        courseTitle: course.title,
-        semester: course.semester,
-        internalMarks: internal,
-        externalMarks: external,
+        studentId: stu.id,
+        studentUid: stu.uid || stu.id,
+        studentName: stu.name.slice(0, 120),
+        courseId: activeCourse.id,
+        courseCode: activeCourse.code,
+        courseTitle: activeCourse.title,
+        semester: stu.semester,
+        internalMarks: safeInt,
+        externalMarks: safeExt,
         totalMarks: total,
         grade,
         updatedByUid: account.uid,
         updatedAt: serverTimestamp(),
       });
-      setMarkSavedMsg(`Saved ${course.code} marks for ${student.name}: ${total}/150 (${grade}).`);
-      setTimeout(() => setMarkSavedMsg(''), 3000);
+      setMarkFeedback(`Saved marks for ${stu.name} in ${activeCourse.code} (${total}/150 · Grade ${grade}).`);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `marks/${id}`);
+    } finally {
+      setSavingMark(false);
     }
-  }
+  };
 
-  async function handleSaveMentorNote(stu: StudentRecord) {
+  const handleSaveMentorNotes = async (stu: StudentRecord) => {
+    const notes = mentorEdits[stu.id] ?? stu.mentorNotes ?? '';
     try {
       await updateDoc(doc(db, 'studentDirectory', stu.id), {
-        mentorNotes: noteText.trim(),
+        mentorNotes: notes.slice(0, 500),
       });
-      setEditingNoteId(null);
+      setMentorSavedId(stu.id);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `studentDirectory/${stu.id}`);
     }
-  }
+  };
 
-  async function handleReplyMessage(orig: FacultyMessage) {
-    const body = (replyText[orig.id] ?? '').trim();
-    if (!body) return;
-    const id = makeId('msg');
-    try {
-      await setDoc(doc(db, 'messages', id), {
-        id,
-        threadKey: orig.threadKey,
-        senderUid: account.uid,
-        senderName: account.displayName,
-        senderRole: 'faculty',
-        receiverUid: orig.senderUid,
-        receiverName: orig.senderName,
-        subject: orig.subject ? `Re: ${orig.subject}` : 'Faculty Reply',
-        body,
-        createdAt: serverTimestamp(),
-      });
-      setReplyText((prev) => ({ ...prev, [orig.id]: '' }));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `messages/${id}`);
-    }
-  }
-
-  // --- FACULTY DASHBOARD ---
-  if (section === 'dashboard') {
-    const courseAttSummary = courses.map((c) => {
-      const logs = attendance.filter((a) => a.courseId === c.id);
-      const present = logs.filter((a) => a.status === 'present' || a.status === 'late').length;
-      return {
-        label: `${c.code} · ${c.title}`,
-        value: logs.length > 0 ? Math.round((present / logs.length) * 100) : 100,
-      };
-    });
-
+  if (section === 'profile') {
     return (
-      <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-              Faculty Workspace
-            </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Manage lectures, classroom QR attendance, assignment grading, and student mentoring.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('attendance')}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
-          >
-            <QrCode className="w-4 h-4" />
-            Launch QR Attendance
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { label: 'Active Courses', value: String(courses.length), icon: BookOpen },
-            { label: 'Live QR Sessions', value: String(activeQrCount), icon: QrCode },
-            { label: 'Submissions to Grade', value: String(ungradedCount), icon: FileCheck2 },
-            { label: 'Pending Leave Approvals', value: String(pendingLeavesCount), icon: Users },
-          ].map((k) => (
-            <div
-              key={k.label}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
-            >
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span>{k.label}</span>
-                <k.icon className="w-4 h-4 text-slate-400" />
-              </div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-2">
-                {k.value}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7">
-            <HorizontalBarChart
-              title="Course Attendance Rate"
-              subtitle="Across recorded sessions"
-              threshold={75}
-              items={courseAttSummary}
-            />
-          </div>
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display">
-              Recent Student Messages
-            </h3>
-            {messages.length === 0 ? (
-              <p className="text-sm text-slate-500">No student queries yet.</p>
-            ) : (
-              <div className="space-y-4">
-                {messages.slice(0, 3).map((m) => (
-                  <div key={m.id} className="pb-3 border-b last:border-b-0 border-slate-100 dark:border-slate-800 space-y-2">
-                    <div className="text-xs text-slate-500">
-                      <span className="font-medium text-slate-800 dark:text-slate-200">{m.senderName}</span> · {m.subject || 'Query'}
-                    </div>
-                    <p className="text-sm text-slate-700 dark:text-slate-300">{m.body}</p>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={replyText[m.id] ?? ''}
-                        onChange={(e) => setReplyText((p) => ({ ...p, [m.id]: e.target.value }))}
-                        placeholder="Quick reply..."
-                        className="flex-1 px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleReplyMessage(m)}
-                        className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
-                      >
-                        Reply
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      <ProfileView
+        account={account}
+        departments={data.departments}
+        activeRole="faculty"
+      />
+    );
+  }
+  if (section === 'timetable') {
+    return (
+      <TimetableView
+        timetable={data.timetable}
+        courses={data.courses}
+        departments={data.departments}
+        canManage={false}
+      />
+    );
+  }
+  if (section === 'notices') {
+    return (
+      <NoticesView
+        notices={data.notices}
+        canManage={true}
+        account={account}
+      />
+    );
+  }
+  if (section === 'leaves') {
+    return (
+      <LeavesView
+        leaves={data.leaves}
+        account={account}
+        canApprove={true}
+        activeRole="faculty"
+      />
+    );
+  }
+  if (section === 'events') {
+    return (
+      <EventsView
+        events={data.events}
+        registrations={data.eventRegistrations}
+        account={account}
+        canCreate={true}
+      />
     );
   }
 
-  // --- ATTENDANCE MANAGEMENT & QR GENERATOR ---
   if (section === 'attendance') {
-    const activeSessions = qrSessions.filter((q) => q.active);
-
+    const activeQr = data.qrSessions.filter((q) => q.active);
     return (
       <div className="space-y-6">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-              Attendance Management & QR Sessions
-            </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Generate live classroom QR tokens or mark batch attendance manually.
-            </p>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Course</label>
+              <select
+                value={activeCourse?.id || ''}
+                onChange={(e) => setSelectedCourseId(e.target.value)}
+                className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+              >
+                {data.courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {c.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Session Date</label>
+              <input
+                type="date"
+                value={attDate}
+                onChange={(e) => setAttDate(e.target.value)}
+                className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+              />
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <select
-              value={activeCourse?.id ?? ''}
-              onChange={(e) => setSelectedCourseId(e.target.value)}
-              className="px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
-            >
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>{c.code} · {c.title}</option>
-              ))}
-            </select>
-            <input
-              type="date"
-              value={attDate}
-              onChange={(e) => setAttDate(e.target.value)}
-              className="px-3 py-2 text-sm font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
-            />
-          </div>
+
+          <button
+            type="button"
+            onClick={handleCreateQrSession}
+            disabled={creatingQr || !activeCourse}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+          >
+            <QrCode className="w-4 h-4" />
+            {creatingQr ? 'Generating...' : 'Generate Live QR Session'}
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display">
-                QR Attendance Generator
-              </h3>
-              <button
-                type="button"
-                onClick={handleStartQrSession}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Open Live Session
-              </button>
-            </div>
+        {attFeedback && (
+          <div className="px-4 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300">
+            {attFeedback}
+          </div>
+        )}
 
-            {activeSessions.length === 0 ? (
-              <p className="text-sm text-slate-500 py-6 text-center">
-                No active QR sessions. Click Open Live Session to display a scannable classroom code.
-              </p>
+        <div className="grid lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 space-y-4">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Active QR Attendance Tokens
+            </h3>
+            {activeQr.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-sm text-slate-500">
+                No active QR sessions. Click &ldquo;Generate Live QR Session&rdquo; to open student self-check-in.
+              </div>
             ) : (
-              <div className="space-y-4">
-                {activeSessions.map((qs) => (
-                  <div
-                    key={qs.id}
-                    className="p-4 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center justify-between gap-4"
-                  >
-                    <div className="flex items-center gap-4">
-                      <div className="p-2 bg-white rounded-lg border border-slate-200 shrink-0">
-                        <QRCodeSVG value={qs.token} size={84} />
-                      </div>
-                      <div className="space-y-1">
-                        <div className="text-xs font-mono text-blue-700 dark:text-blue-400 font-semibold">
-                          {qs.courseCode} · {qs.date}
-                        </div>
-                        <div className="text-lg font-mono font-bold tracking-wider text-slate-900 dark:text-white">
-                          {qs.token}
-                        </div>
-                        <div className="text-xs text-slate-500">Status: Open for student check-in</div>
-                      </div>
+              activeQr.map((qs) => (
+                <div
+                  key={qs.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex items-center gap-5"
+                >
+                  <div className="p-2.5 bg-white rounded-lg border border-slate-200 shrink-0">
+                    <QRCodeSVG
+                      value={`CAMPUSCONNECT:QR:${qs.token}:${qs.courseCode}`}
+                      size={104}
+                    />
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                      {qs.courseCode}
+                    </div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {qs.courseTitle}
+                    </div>
+                    <div className="font-mono text-lg font-bold tracking-wider text-slate-900 dark:text-white">
+                      {qs.token}
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleToggleQr(qs)}
-                      className="px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg shrink-0"
+                      onClick={() => handleToggleQr(qs.id, qs.active)}
+                      className="text-xs text-rose-600 hover:underline font-medium"
                     >
-                      Close
+                      Close QR Session
                     </button>
                   </div>
-                ))}
-              </div>
+                </div>
+              ))
             )}
           </div>
 
           <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display">
-                  Manual Attendance Register
-                </h3>
-                <p className="text-xs text-slate-500">{activeCourse?.code} · {attDate}</p>
-              </div>
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Batch Attendance Register · {activeCourse?.code}
+              </h3>
               <button
                 type="button"
-                onClick={handleSaveBatchAttendance}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
+                onClick={handleSaveManualRegister}
+                disabled={savingRegister}
+                className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
               >
-                <Check className="w-3.5 h-3.5" />
-                Save Register
+                {savingRegister ? 'Saving...' : 'Save Register'}
               </button>
             </div>
-
-            {attSavedMsg && (
-              <div className="px-6 py-2.5 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300 border-b border-emerald-200 dark:border-emerald-900">
-                {attSavedMsg}
-              </div>
-            )}
-
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {students.map((stu) => {
-                const current = attDraft[stu.id] ?? 'present';
+              {data.students.map((stu) => {
+                const st = studentStatuses[stu.id] || 'present';
                 return (
-                  <div key={stu.id} className="px-6 py-3.5 flex items-center justify-between gap-4">
+                  <div key={stu.id} className="px-5 py-3 flex items-center justify-between gap-4">
                     <div>
-                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">{stu.name}</div>
-                      <div className="text-xs font-mono text-slate-500">{stu.rollNumber} · Sem {stu.semester}</div>
+                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {stu.name}
+                      </div>
+                      <div className="text-xs font-mono text-slate-500">
+                        {stu.rollNumber} · Sem {stu.semester} ({stu.section})
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
-                      {(['present', 'late', 'absent'] as const).map((st) => (
+                    <div className="flex items-center gap-1.5">
+                      {(['present', 'late', 'absent'] as const).map((opt) => (
                         <button
-                          key={st}
+                          key={opt}
                           type="button"
-                          onClick={() => setAttDraft((prev) => ({ ...prev, [stu.id]: st }))}
-                          className={`px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors ${
-                            current === st
-                              ? st === 'present'
-                                ? 'bg-emerald-700 text-white'
-                                : st === 'late'
-                                ? 'bg-amber-600 text-white'
-                                : 'bg-red-700 text-white'
-                              : 'text-slate-600 dark:text-slate-300'
+                          onClick={() =>
+                            setStudentStatuses((prev) => ({ ...prev, [stu.id]: opt }))
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium capitalize border ${
+                            st === opt
+                              ? opt === 'present'
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : opt === 'late'
+                                ? 'bg-amber-500 text-white border-amber-500'
+                                : 'bg-rose-600 text-white border-rose-600'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                           }`}
                         >
-                          {st}
+                          {opt}
                         </button>
                       ))}
                     </div>
@@ -621,41 +548,26 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
     );
   }
 
-  // --- ASSIGNMENT MANAGEMENT & AI PLAGIARISM CHECK ---
   if (section === 'assignments') {
     return (
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-              Assignment Management & Plagiarism Checker
-            </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Publish coursework, verify originality across peer submissions with Gemini AI, and grade responses.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowCreateAsgn((v) => !v)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            {showCreateAsgn ? 'Cancel' : 'Create Assignment'}
-          </button>
-        </div>
-
-        {showCreateAsgn && (
-          <form
-            onSubmit={handleCreateAssignment}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 grid grid-cols-1 md:grid-cols-3 gap-4"
-          >
+        <form
+          onSubmit={handlePublishAssignment}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+        >
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Create & Publish Assignment
+          </h3>
+          <div className="grid sm:grid-cols-4 gap-3">
             <select
-              value={selectedCourseId || courses[0]?.id || ''}
+              value={activeCourse?.id || ''}
               onChange={(e) => setSelectedCourseId(e.target.value)}
-              className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
             >
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>{c.code} · {c.title}</option>
+              {data.courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.code} · {c.title}
+                </option>
               ))}
             </select>
             <input
@@ -663,16 +575,15 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
               required
               value={asgnTitle}
               onChange={(e) => setAsgnTitle(e.target.value)}
-              placeholder="Assignment Title"
-              className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              placeholder="Assignment title..."
+              className="sm:col-span-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
             />
             <div className="grid grid-cols-2 gap-2">
               <input
                 type="date"
-                required
                 value={asgnDue}
                 onChange={(e) => setAsgnDue(e.target.value)}
-                className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-2"
               />
               <input
                 type="number"
@@ -680,156 +591,143 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
                 max={500}
                 value={asgnMaxMarks}
                 onChange={(e) => setAsgnMaxMarks(Number(e.target.value))}
-                className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-2"
               />
             </div>
-            <textarea
-              rows={2}
-              required
-              value={asgnDesc}
-              onChange={(e) => setAsgnDesc(e.target.value)}
-              placeholder="Instructions and grading rubric..."
-              className="md:col-span-3 px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-            <div className="md:col-span-3 flex justify-end">
-              <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg">
-                Publish Assignment
-              </button>
-            </div>
-          </form>
+          </div>
+          <textarea
+            required
+            rows={2}
+            value={asgnDesc}
+            onChange={(e) => setAsgnDesc(e.target.value)}
+            placeholder="Assignment instructions and rubric..."
+            className="w-full text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2"
+          />
+          <button
+            type="submit"
+            disabled={creatingAsgn}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            {creatingAsgn ? 'Publishing...' : 'Publish Assignment'}
+          </button>
+        </form>
+
+        {plagiarismError && (
+          <div className="px-4 py-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+            {plagiarismError}
+          </div>
         )}
 
-        <div className="space-y-6">
-          {assignments.map((asgn) => {
-            const asgnSubs = submissions.filter((s) => s.assignmentId === asgn.id);
+        <div className="space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Student Submissions & AI Integrity Review
+          </h3>
+          {data.submissions.map((sub) => {
+            const asgn = data.assignments.find((a) => a.id === sub.assignmentId);
+            const report = plagiarismReports[sub.id];
+            const score = report?.similarityScore ?? sub.plagiarismScore;
+            const verdict = report?.verdict ?? sub.plagiarismVerdict;
+            const entry = gradeInputs[sub.id] || {
+              marks: String(sub.marksAwarded ?? ''),
+              feedback: sub.feedback ?? '',
+            };
             return (
               <div
-                key={asgn.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+                key={sub.id}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
               >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <div className="text-xs font-mono text-blue-700 dark:text-blue-400">
-                      {asgn.courseCode} · Due {asgn.dueDate} · Max {asgn.maxMarks} marks
+                    <div className="text-xs text-slate-500">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {sub.studentName}
+                      </span>{' '}
+                      · {asgn?.courseCode} · {asgn?.title}
                     </div>
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display mt-0.5">
-                      {asgn.title}
-                    </h3>
+                    <p className="mt-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-slate-800/60 p-3 rounded-lg">
+                      {sub.content}
+                    </p>
                   </div>
-                  <span className="text-xs font-mono tabular-nums text-slate-500">
-                    {asgnSubs.length} {asgnSubs.length === 1 ? 'submission' : 'submissions'}
-                  </span>
+
+                  <button
+                    type="button"
+                    disabled={checkingSubId === sub.id}
+                    onClick={() => handleRunPlagiarismCheck(sub)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-xs font-semibold shrink-0"
+                  >
+                    {checkingSubId === sub.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    {checkingSubId === sub.id ? 'Checking...' : 'Run AI Plagiarism Check'}
+                  </button>
                 </div>
 
-                {asgnSubs.length === 0 ? (
-                  <p className="text-sm text-slate-500">No student submissions received yet.</p>
-                ) : (
-                  <div className="space-y-4">
-                    {asgnSubs.map((sub) => {
-                      const report = plagiarismReports[sub.id];
-                      const draft = gradeInputs[sub.id] ?? {
-                        marks: String(sub.marksAwarded ?? 88),
-                        feedback: sub.feedback ?? '',
-                      };
-
-                      return (
-                        <div
-                          key={sub.id}
-                          className="p-4 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl space-y-3"
+                {score !== undefined && (
+                  <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                        <ShieldAlert className="w-4 h-4 text-indigo-600" />
+                        Similarity Score:{' '}
+                        <span
+                          className={`font-mono ${
+                            score >= 45
+                              ? 'text-rose-600'
+                              : score >= 20
+                              ? 'text-amber-600'
+                              : 'text-emerald-600'
+                          }`}
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div>
-                              <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                                {sub.studentName}
-                              </span>
-                              <span className="text-xs text-slate-500 ml-2">
-                                {sub.attachmentLabel || 'Text submission'} · {sub.status}
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              disabled={plagiarismLoadingId === sub.id}
-                              onClick={() => handlePlagiarismCheck(sub)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg hover:border-blue-600 transition-colors"
-                            >
-                              <ShieldAlert className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-                              {plagiarismLoadingId === sub.id ? 'Scanning...' : 'Run Plagiarism Check'}
-                            </button>
-                          </div>
-
-                          <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">{sub.content}</p>
-
-                          {(report || sub.plagiarismScore !== undefined) && (
-                            <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs space-y-1">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-semibold text-slate-900 dark:text-white">
-                                  Originality Check: {report?.originalityStatus ?? 'Verified'}
-                                </span>
-                                <span
-                                  className={`font-mono tabular-nums font-semibold ${
-                                    (report?.similarityScore ?? sub.plagiarismScore ?? 0) >= 45
-                                      ? 'text-red-700 dark:text-red-400'
-                                      : (report?.similarityScore ?? sub.plagiarismScore ?? 0) >= 20
-                                      ? 'text-amber-700 dark:text-amber-400'
-                                      : 'text-emerald-700 dark:text-emerald-400'
-                                  }`}
-                                >
-                                  Similarity: {report?.similarityScore ?? sub.plagiarismScore}%
-                                  {report ? ` (Peer 4-gram overlap: ${report.peerOverlapScore}%)` : ''}
-                                </span>
-                              </div>
-                              <p className="text-slate-600 dark:text-slate-300">
-                                {report?.verdict ?? sub.plagiarismVerdict}
-                              </p>
-                              {report && report.flaggedSegments.length > 0 && (
-                                <p className="text-amber-700 dark:text-amber-400">
-                                  Flagged patterns: {report.flaggedSegments.join(' | ')}
-                                </p>
-                              )}
-                            </div>
-                          )}
-
-                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
-                            <input
-                              type="number"
-                              min={0}
-                              max={asgn.maxMarks}
-                              value={draft.marks}
-                              onChange={(e) =>
-                                setGradeInputs((p) => ({
-                                  ...p,
-                                  [sub.id]: { ...draft, marks: e.target.value },
-                                }))
-                              }
-                              placeholder="Marks"
-                              className="w-28 px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
-                            />
-                            <input
-                              type="text"
-                              value={draft.feedback}
-                              onChange={(e) =>
-                                setGradeInputs((p) => ({
-                                  ...p,
-                                  [sub.id]: { ...draft, feedback: e.target.value },
-                                }))
-                              }
-                              placeholder="Grading feedback for student..."
-                              className="flex-1 px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => handleGradeSubmission(sub)}
-                              className="px-4 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
-                            >
-                              {sub.status === 'graded' ? 'Update Grade' : 'Save Grade'}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                          {score}%
+                        </span>
+                      </span>
+                      {report && (
+                        <span className="text-slate-500">
+                          Peer 4-gram overlap: {report.peerOverlapScore}%
+                        </span>
+                      )}
+                    </div>
+                    {verdict && <p className="text-slate-600 dark:text-slate-300">{verdict}</p>}
                   </div>
                 )}
+
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <input
+                    type="number"
+                    min={0}
+                    max={asgn?.maxMarks || 100}
+                    value={entry.marks}
+                    onChange={(e) =>
+                      setGradeInputs((prev) => ({
+                        ...prev,
+                        [sub.id]: { ...entry, marks: e.target.value },
+                      }))
+                    }
+                    placeholder={`Marks / ${asgn?.maxMarks || 100}`}
+                    className="w-32 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+                  />
+                  <input
+                    type="text"
+                    value={entry.feedback}
+                    onChange={(e) =>
+                      setGradeInputs((prev) => ({
+                        ...prev,
+                        [sub.id]: { ...entry, feedback: e.target.value },
+                      }))
+                    }
+                    placeholder="Faculty feedback..."
+                    className="flex-1 min-w-[200px] text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleGradeSubmission(sub, asgn?.maxMarks || 100)}
+                    className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                  >
+                    {sub.status === 'graded' ? 'Update Grade' : 'Save Grade'}
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -838,88 +736,83 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
     );
   }
 
-  // --- STUDY MATERIAL UPLOAD ---
   if (section === 'materials') {
     return (
       <div className="space-y-6">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Study Material Upload
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Publish lecture notes, lab manuals, reference guides, and practice question banks.
-          </p>
-        </div>
-
         <form
           onSubmit={handleUploadMaterial}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 grid grid-cols-1 md:grid-cols-3 gap-4"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
         >
-          <select
-            value={matCourseId || courses[0]?.id || ''}
-            onChange={(e) => setMatCourseId(e.target.value)}
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          >
-            {courses.map((c) => (
-              <option key={c.id} value={c.id}>{c.code} · {c.title}</option>
-            ))}
-          </select>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            <FilePlus2 className="w-4 h-4 text-indigo-600" />
+            Upload Course Study Material
+          </h3>
+          <div className="grid sm:grid-cols-3 gap-3">
+            <select
+              value={activeCourse?.id || ''}
+              onChange={(e) => setSelectedCourseId(e.target.value)}
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            >
+              {data.courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.code} · {c.title}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              required
+              value={matTitle}
+              onChange={(e) => setMatTitle(e.target.value)}
+              placeholder="Material title..."
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            />
+            <select
+              value={matCategory}
+              onChange={(e) => setMatCategory(e.target.value as typeof matCategory)}
+              className="text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+            >
+              <option value="Lecture Notes">Lecture Notes</option>
+              <option value="Lab Manual">Lab Manual</option>
+              <option value="Reference">Reference</option>
+              <option value="Question Bank">Question Bank</option>
+            </select>
+          </div>
           <input
-            type="text"
-            required
-            value={matTitle}
-            onChange={(e) => setMatTitle(e.target.value)}
-            placeholder="Material Title (e.g., Module 5 Slides)"
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            type="url"
+            value={matUrl}
+            onChange={(e) => setMatUrl(e.target.value)}
+            placeholder="Resource URL (optional)"
+            className="w-full text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           />
-          <select
-            value={matCategory}
-            onChange={(e) => setMatCategory(e.target.value as StudyMaterial['category'])}
-            className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-          >
-            {['Lecture Notes', 'Lab Manual', 'Reference', 'Question Bank'].map((cat) => (
-              <option key={cat} value={cat}>{cat}</option>
-            ))}
-          </select>
           <textarea
-            rows={2}
             required
+            rows={2}
             value={matSummary}
             onChange={(e) => setMatSummary(e.target.value)}
-            placeholder="Key topics covered in this resource..."
-            className="md:col-span-3 px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            placeholder="Module summary and topics covered..."
+            className="w-full text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
           />
-          <div className="md:col-span-3 flex justify-end">
-            <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg">
-              Publish Resource
-            </button>
-          </div>
+          <button
+            type="submit"
+            disabled={savingMat}
+            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+          >
+            {savingMat ? 'Uploading...' : 'Publish Study Material'}
+          </button>
         </form>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
-          {materials.map((m) => (
-            <div key={m.id} className="p-5 flex items-start justify-between gap-4">
-              <div>
-                <div className="text-xs font-mono text-blue-700 dark:text-blue-400">
-                  {m.courseCode} · {m.category}
-                </div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5">{m.title}</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{m.summary}</p>
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {data.materials.map((m) => (
+            <div
+              key={m.id}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2"
+            >
+              <div className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold">
+                {m.courseCode} · {m.category}
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await deleteDoc(doc(db, 'studyMaterials', m.id));
-                  } catch (err) {
-                    handleFirestoreError(err, OperationType.DELETE, `studyMaterials/${m.id}`);
-                  }
-                }}
-                aria-label="Delete study material"
-                className="p-2 text-slate-400 hover:text-red-600 rounded-lg"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
+              <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{m.title}</h4>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{m.summary}</p>
             </div>
           ))}
         </div>
@@ -927,105 +820,104 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
     );
   }
 
-  // --- MARKS MANAGEMENT ---
   if (section === 'results') {
     return (
       <div className="space-y-6">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Examination Marks Management
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Record internal assessment (max 50) and external exam (max 100) marks with automatic grading.
-          </p>
-        </div>
-
         <form
-          onSubmit={handleSaveMark}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end"
+          onSubmit={handleSaveMarks}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
         >
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Course</label>
-            <select
-              value={markCourseId || courses[0]?.id || ''}
-              onChange={(e) => setMarkCourseId(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            >
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>{c.code} · {c.title}</option>
-              ))}
-            </select>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Examination Marks Entry
+          </h3>
+          <div className="grid sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Student</label>
+              <select
+                value={markStudentId || data.students[0]?.id || ''}
+                onChange={(e) => setMarkStudentId(e.target.value)}
+                className="w-full text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+              >
+                {data.students.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.rollNumber} · {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Course</label>
+              <select
+                value={activeCourse?.id || ''}
+                onChange={(e) => setSelectedCourseId(e.target.value)}
+                className="w-full text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+              >
+                {data.courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {c.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Internal (/50)</label>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={internalInput}
+                onChange={(e) => setInternalInput(e.target.value)}
+                className="w-full text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">External (/100)</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={externalInput}
+                onChange={(e) => setExternalInput(e.target.value)}
+                className="w-full text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Student</label>
-            <select
-              value={markStudentId || students[0]?.id || ''}
-              onChange={(e) => setMarkStudentId(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            >
-              {students.map((s) => (
-                <option key={s.id} value={s.id}>{s.rollNumber} · {s.name}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Internal (0-50)</label>
-            <input
-              type="number"
-              min={0}
-              max={50}
-              value={internalVal}
-              onChange={(e) => setInternalVal(Number(e.target.value))}
-              className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">External (0-100)</label>
-            <input
-              type="number"
-              min={0}
-              max={100}
-              value={externalVal}
-              onChange={(e) => setExternalVal(Number(e.target.value))}
-              className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-          </div>
+          {markFeedback && (
+            <div className="text-xs text-emerald-600 dark:text-emerald-400">{markFeedback}</div>
+          )}
           <button
             type="submit"
-            className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
+            disabled={savingMark}
+            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
           >
-            Save Marks ({computeGrade(internalVal + externalVal)})
+            {savingMark ? 'Saving...' : 'Publish Course Marks'}
           </button>
         </form>
 
-        {markSavedMsg && (
-          <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300">
-            {markSavedMsg}
-          </div>
-        )}
-
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-6 py-3 font-medium">Student</th>
-                  <th className="px-6 py-3 font-medium">Course</th>
-                  <th className="px-6 py-3 font-medium text-right">Internal</th>
-                  <th className="px-6 py-3 font-medium text-right">External</th>
-                  <th className="px-6 py-3 font-medium text-right">Total</th>
-                  <th className="px-6 py-3 font-medium text-right">Grade</th>
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4">Student</th>
+                  <th className="py-3 px-4">Course</th>
+                  <th className="py-3 px-4 text-right">Internal</th>
+                  <th className="py-3 px-4 text-right">External</th>
+                  <th className="py-3 px-4 text-right">Total</th>
+                  <th className="py-3 px-4 text-right">Grade</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {marks.map((m) => (
+                {data.marks.map((m) => (
                   <tr key={m.id}>
-                    <td className="px-6 py-3 font-medium text-slate-900 dark:text-white">{m.studentName}</td>
-                    <td className="px-6 py-3 text-slate-600 dark:text-slate-300">{m.courseCode} · {m.courseTitle}</td>
-                    <td className="px-6 py-3 text-right font-mono tabular-nums">{m.internalMarks}</td>
-                    <td className="px-6 py-3 text-right font-mono tabular-nums">{m.externalMarks}</td>
-                    <td className="px-6 py-3 text-right font-mono tabular-nums font-semibold">{m.totalMarks}</td>
-                    <td className="px-6 py-3 text-right font-mono font-semibold text-blue-700 dark:text-blue-400">{m.grade}</td>
+                    <td className="py-3 px-4 font-medium">{m.studentName}</td>
+                    <td className="py-3 px-4">
+                      {m.courseCode} · {m.courseTitle}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">{m.internalMarks}</td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">{m.externalMarks}</td>
+                    <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums">{m.totalMarks}</td>
+                    <td className="py-3 px-4 text-right font-mono font-bold text-indigo-600">{m.grade}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1036,79 +928,200 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
     );
   }
 
-  // --- STUDENT MANAGEMENT (FACULTY ROSTER & MENTORING) ---
-  const filteredStudents = students.filter((s) => {
-    const q = studentSearch.trim().toLowerCase();
-    return !q || s.name.toLowerCase().includes(q) || s.rollNumber.toLowerCase().includes(q);
+  if (section === 'students') {
+    return (
+      <div className="space-y-4">
+        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+          Student Roster & Academic Mentoring
+        </h2>
+        <div className="grid md:grid-cols-2 gap-4">
+          {data.students.map((stu) => {
+            const notesVal = mentorEdits[stu.id] ?? stu.mentorNotes ?? '';
+            return (
+              <div
+                key={stu.id}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {stu.name}
+                    </div>
+                    <div className="text-xs text-slate-500 font-mono">
+                      {stu.rollNumber} · Sem {stu.semester} ({stu.section}) · CGPA {stu.cgpa.toFixed(2)}
+                    </div>
+                  </div>
+                  <span className="text-xs font-medium capitalize text-emerald-600">
+                    {stu.status}
+                  </span>
+                </div>
+                <textarea
+                  rows={2}
+                  value={notesVal}
+                  onChange={(e) =>
+                    setMentorEdits((prev) => ({ ...prev, [stu.id]: e.target.value }))
+                  }
+                  placeholder="Add mentoring notes..."
+                  className="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2"
+                />
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-emerald-600">
+                    {mentorSavedId === stu.id ? 'Mentor notes saved' : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveMentorNotes(stu)}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                  >
+                    Save Mentor Note
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // Faculty Dashboard
+  const pendingSubs = data.submissions.filter((s) => s.status === 'submitted');
+  const pendingLeaves = data.leaves.filter((l) => l.status === 'Pending');
+  const courseAttData = data.courses.map((c) => {
+    const recs = data.attendance.filter((a) => a.courseId === c.id);
+    const ok = recs.filter((a) => a.status === 'present' || a.status === 'late').length;
+    return {
+      label: c.code,
+      sublabel: c.title,
+      value: recs.length > 0 ? Math.round((ok / recs.length) * 100) : 100,
+    };
   });
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Student Roster & Mentoring
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Monitor student CGPA, standing, and faculty mentorship notes.
-          </p>
-        </div>
-        <input
-          type="text"
-          value={studentSearch}
-          onChange={(e) => setStudentSearch(e.target.value)}
-          placeholder="Search student name or roll..."
-          className="px-3.5 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg w-full sm:w-64"
-        />
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <button
+          type="button"
+          onClick={() => setSection('courses')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Active Courses</span>
+            <BookOpen className="w-4 h-4 text-indigo-600" />
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-2">{data.courses.length}</div>
+          <div className="text-xs text-slate-500 mt-1">Assigned this semester</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSection('assignments')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Pending Grading</span>
+            <ClipboardCheck className="w-4 h-4 text-amber-500" />
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-2">{pendingSubs.length}</div>
+          <div className="text-xs text-indigo-600 dark:text-indigo-400 mt-1 font-medium">
+            Review & run plagiarism check →
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSection('students')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Students Mentored</span>
+            <Users className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-2">{data.students.length}</div>
+          <div className="text-xs text-slate-500 mt-1">Active academic roster</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSection('leaves')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Leave Requests</span>
+            <GraduationCap className="w-4 h-4 text-indigo-600" />
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-2">{pendingLeaves.length}</div>
+          <div className="text-xs text-slate-500 mt-1">Pending approval</div>
+        </button>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
-        {filteredStudents.map((stu) => (
-          <div key={stu.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-xs text-slate-500 font-mono">
-                <span>{stu.rollNumber}</span>
-                <span>·</span>
-                <span>Sem {stu.semester} ({stu.section})</span>
-                <span>·</span>
-                <span className="font-semibold text-slate-800 dark:text-slate-200">CGPA {stu.cgpa.toFixed(2)}</span>
-              </div>
-              <div className="text-base font-semibold text-slate-900 dark:text-white">{stu.name}</div>
-              {editingNoteId === stu.id ? (
-                <div className="flex gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={noteText}
-                    onChange={(e) => setNoteText(e.target.value)}
-                    className="flex-1 px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleSaveMentorNote(stu)}
-                    className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg"
-                  >
-                    Save
-                  </button>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Mentor Note: {stu.mentorNotes || 'No mentorship notes yet.'}
-                </p>
-              )}
-            </div>
+      <div className="grid lg:grid-cols-2 gap-6">
+        <HorizontalBarChart
+          title="Course Attendance Health"
+          subtitle="Aggregate recorded attendance across courses"
+          data={courseAttData}
+          threshold={75}
+        />
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Quick Faculty Actions
+            </h3>
+            <CheckCircle2 className="w-4 h-4 text-indigo-600" />
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
             <button
               type="button"
-              onClick={() => {
-                setEditingNoteId(stu.id);
-                setNoteText(stu.mentorNotes ?? '');
-              }}
-              className="px-3.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 shrink-0"
+              onClick={() => setSection('attendance')}
+              className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-indigo-400 text-left"
             >
-              Update Mentor Note
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Launch QR Attendance
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Start live token or mark batch register
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('assignments')}
+              className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-indigo-400 text-left"
+            >
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Plagiarism & Grading
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Analyze originality and publish marks
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('materials')}
+              className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-indigo-400 text-left"
+            >
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Upload Study Notes
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Share lecture slides & lab manuals
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('results')}
+              className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-indigo-400 text-left"
+            >
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Update Exam Marks
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Enter internal & external evaluations
+              </div>
             </button>
           </div>
-        ))}
+        </div>
       </div>
     </div>
   );
-};
+}

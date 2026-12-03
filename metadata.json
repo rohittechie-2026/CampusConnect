@@ -1,0 +1,6 @@
+{
+  "name": "CampusConnect",
+  "description": "Centralized college management platform connecting students, faculty, and administrators for attendance, assignments, examination results, timetables, and campus services.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

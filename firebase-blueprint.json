@@ -1,0 +1,476 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated CampusConnect user account and role mapping",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["student", "faculty", "admin"] },
+        "departmentId": { "type": "string", "maxLength": 64 },
+        "rollOrEmployeeId": { "type": "string", "maxLength": 40 },
+        "semester": { "type": "integer" },
+        "section": { "type": "string", "maxLength": 16 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted administrator marker document keyed by UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Academic department within the college",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "hodName": { "type": "string", "maxLength": 120 },
+        "building": { "type": "string", "maxLength": 80 },
+        "intake": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "hodName", "intake", "createdAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Academic course offered by a department",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "departmentId": { "type": "string", "maxLength": 64 },
+        "semester": { "type": "integer" },
+        "credits": { "type": "integer" },
+        "facultyUid": { "type": "string", "maxLength": 128 },
+        "facultyName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "title", "departmentId", "semester", "credits", "facultyName", "createdAt"]
+    },
+    "StudentRecord": {
+      "title": "StudentRecord",
+      "description": "Managed student academic roster record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "rollNumber": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "departmentId": { "type": "string", "maxLength": 64 },
+        "semester": { "type": "integer" },
+        "section": { "type": "string", "maxLength": 16 },
+        "cgpa": { "type": "number" },
+        "mentorNotes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["active", "probation", "graduated"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "rollNumber", "name", "email", "departmentId", "semester", "section", "cgpa", "status", "createdAt"]
+    },
+    "FacultyRecord": {
+      "title": "FacultyRecord",
+      "description": "Managed faculty academic directory record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "employeeId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "departmentId": { "type": "string", "maxLength": 64 },
+        "designation": { "type": "string", "maxLength": 100 },
+        "specialization": { "type": "string", "maxLength": 160 },
+        "officeHours": { "type": "string", "maxLength": 120 },
+        "officeRoom": { "type": "string", "maxLength": 60 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "employeeId", "name", "departmentId", "designation", "officeHours", "createdAt"]
+    },
+    "TimetableSlot": {
+      "title": "TimetableSlot",
+      "description": "Weekly timetable entry for a course",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "day": { "type": "string", "enum": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "courseId": { "type": "string", "maxLength": 64 },
+        "courseCode": { "type": "string", "maxLength": 20 },
+        "courseTitle": { "type": "string", "maxLength": 150 },
+        "departmentId": { "type": "string", "maxLength": 64 },
+        "semester": { "type": "integer" },
+        "room": { "type": "string", "maxLength": 40 },
+        "facultyName": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "day", "startTime", "endTime", "courseId", "courseCode", "courseTitle", "departmentId", "semester", "room", "facultyName"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Individual student attendance log per session",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 64 },
+        "courseCode": { "type": "string", "maxLength": 20 },
+        "courseTitle": { "type": "string", "maxLength": 150 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["present", "absent", "late"] },
+        "method": { "type": "string", "enum": ["manual", "qr"] },
+        "qrSessionId": { "type": "string", "maxLength": 64 },
+        "markedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "courseCode", "studentId", "studentUid", "studentName", "date", "status", "method", "createdAt"]
+    },
+    "QrSession": {
+      "title": "QrSession",
+      "description": "Live QR-based attendance session generated by faculty",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "courseId": { "type": "string", "maxLength": 64 },
+        "courseCode": { "type": "string", "maxLength": 20 },
+        "courseTitle": { "type": "string", "maxLength": 150 },
+        "token": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "date": { "type": "string", "maxLength": 20 },
+        "facultyUid": { "type": "string", "maxLength": 128 },
+        "facultyName": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "courseCode", "courseTitle", "token", "date", "facultyUid", "active", "expiresAt", "createdAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Academic assignment published for a course",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "courseId": { "type": "string", "maxLength": 64 },
+        "courseCode": { "type": "string", "maxLength": 20 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "dueDate": { "type": "string", "maxLength": 30 },
+        "maxMarks": { "type": "integer" },
+        "facultyUid": { "type": "string", "maxLength": 128 },
+        "facultyName": { "type": "string", "maxLength": 120 },
+        "published": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "courseCode", "title", "description", "dueDate", "maxMarks", "facultyUid", "published", "createdAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Student assignment submission with grading and plagiarism results",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "assignmentId": { "type": "string", "maxLength": 64 },
+        "courseId": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "content": { "type": "string", "minLength": 10, "maxLength": 8000 },
+        "attachmentLabel": { "type": "string", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["submitted", "graded"] },
+        "marksAwarded": { "type": "integer" },
+        "feedback": { "type": "string", "maxLength": 1000 },
+        "plagiarismScore": { "type": "integer" },
+        "plagiarismVerdict": { "type": "string", "maxLength": 500 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "assignmentId", "courseId", "studentId", "studentUid", "studentName", "content", "status", "submittedAt", "updatedAt"]
+    },
+    "StudyMaterial": {
+      "title": "StudyMaterial",
+      "description": "Lecture notes, slides, and lab manuals uploaded by faculty",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "courseId": { "type": "string", "maxLength": 64 },
+        "courseCode": { "type": "string", "maxLength": 20 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "category": { "type": "string", "enum": ["Lecture Notes", "Lab Manual", "Reference", "Question Bank"] },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "resourceUrl": { "type": "string", "maxLength": 400 },
+        "uploadedByUid": { "type": "string", "maxLength": 128 },
+        "uploadedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "courseCode", "title", "category", "summary", "uploadedByUid", "uploadedByName", "createdAt"]
+    },
+    "ExamMark": {
+      "title": "ExamMark",
+      "description": "Examination result and marks record for a student in a course",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "courseId": { "type": "string", "maxLength": 64 },
+        "courseCode": { "type": "string", "maxLength": 20 },
+        "courseTitle": { "type": "string", "maxLength": 150 },
+        "semester": { "type": "integer" },
+        "internalMarks": { "type": "integer" },
+        "externalMarks": { "type": "integer" },
+        "totalMarks": { "type": "integer" },
+        "grade": { "type": "string", "maxLength": 6 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentUid", "studentName", "courseId", "courseCode", "courseTitle", "semester", "internalMarks", "externalMarks", "totalMarks", "grade", "updatedAt"]
+    },
+    "Notice": {
+      "title": "Notice",
+      "description": "Institutional or departmental announcement",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["Academic", "Examination", "Events", "Placement", "General"] },
+        "audience": { "type": "string", "enum": ["All", "Students", "Faculty"] },
+        "priority": { "type": "string", "enum": ["Normal", "Important", "Urgent"] },
+        "pinned": { "type": "boolean" },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "body", "category", "audience", "priority", "pinned", "authorUid", "authorName", "createdAt"]
+    },
+    "FacultyMessage": {
+      "title": "FacultyMessage",
+      "description": "Direct academic communication between students and faculty",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "threadKey": { "type": "string", "maxLength": 160 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["student", "faculty", "admin"] },
+        "receiverUid": { "type": "string", "maxLength": 128 },
+        "receiverName": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "threadKey", "senderUid", "senderName", "senderRole", "receiverUid", "receiverName", "body", "createdAt"]
+    },
+    "LeaveApplication": {
+      "title": "LeaveApplication",
+      "description": "Student or faculty leave request with approval workflow",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "applicantUid": { "type": "string", "maxLength": 128 },
+        "applicantName": { "type": "string", "maxLength": 120 },
+        "applicantRole": { "type": "string", "enum": ["student", "faculty"] },
+        "leaveType": { "type": "string", "enum": ["Medical", "Academic", "Personal", "Duty"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "minLength": 4, "maxLength": 800 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "reviewerRemarks": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "applicantUid", "applicantName", "applicantRole", "leaveType", "startDate", "endDate", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "CampusEvent": {
+      "title": "CampusEvent",
+      "description": "College workshop, seminar, cultural or technical event",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["Symposium", "Workshop", "Cultural", "Sports", "Career"] },
+        "date": { "type": "string", "maxLength": 30 },
+        "time": { "type": "string", "maxLength": 30 },
+        "venue": { "type": "string", "maxLength": 120 },
+        "organizer": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "capacity": { "type": "integer" },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "date", "time", "venue", "organizer", "description", "capacity", "createdByUid", "createdAt"]
+    },
+    "EventRegistration": {
+      "title": "EventRegistration",
+      "description": "RSVP registration for a campus event",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "eventId": { "type": "string", "maxLength": 64 },
+        "eventTitle": { "type": "string", "maxLength": 160 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "registeredAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "eventTitle", "userUid", "userName", "registeredAt"]
+    },
+    "PlacementDrive": {
+      "title": "PlacementDrive",
+      "description": "Campus recruitment drive listing",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "company": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "roleTitle": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "packageLpa": { "type": "string", "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 100 },
+        "minCgpa": { "type": "number" },
+        "deadline": { "type": "string", "maxLength": 30 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["Open", "Closed"] },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "company", "roleTitle", "packageLpa", "location", "minCgpa", "deadline", "description", "status", "createdByUid", "createdAt"]
+    },
+    "PlacementApplication": {
+      "title": "PlacementApplication",
+      "description": "Student application for a placement drive",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "driveId": { "type": "string", "maxLength": 64 },
+        "company": { "type": "string", "maxLength": 120 },
+        "roleTitle": { "type": "string", "maxLength": 140 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "cgpa": { "type": "number" },
+        "status": { "type": "string", "enum": ["Applied", "Shortlisted", "Selected", "Rejected"] },
+        "appliedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "driveId", "company", "roleTitle", "studentUid", "studentName", "cgpa", "status", "appliedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Real-time notification item for campus alerts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "broadcast": { "type": "boolean" },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "enum": ["Attendance", "Assignment", "Exam", "Notice", "Leave", "Placement", "Event"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "broadcast", "title", "message", "category", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Authenticated user account profiles and roles"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted admin role marker documents"
+    },
+    "/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Academic departments"
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Academic courses"
+    },
+    "/studentDirectory/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRecord" },
+      "description": "Student academic directory"
+    },
+    "/facultyDirectory/{facultyId}": {
+      "schema": { "$ref": "#/entities/FacultyRecord" },
+      "description": "Faculty directory"
+    },
+    "/timetable/{slotId}": {
+      "schema": { "$ref": "#/entities/TimetableSlot" },
+      "description": "Class timetable schedule slots"
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Student attendance records"
+    },
+    "/qrSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/QrSession" },
+      "description": "Live QR attendance sessions"
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Course assignments"
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student assignment submissions"
+    },
+    "/studyMaterials/{materialId}": {
+      "schema": { "$ref": "#/entities/StudyMaterial" },
+      "description": "Course study materials"
+    },
+    "/marks/{markId}": {
+      "schema": { "$ref": "#/entities/ExamMark" },
+      "description": "Examination marks and grades"
+    },
+    "/notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/Notice" },
+      "description": "Campus announcements and notices"
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/FacultyMessage" },
+      "description": "Student-faculty direct messages"
+    },
+    "/leaves/{leaveId}": {
+      "schema": { "$ref": "#/entities/LeaveApplication" },
+      "description": "Student and faculty leave applications"
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CampusEvent" },
+      "description": "Campus events"
+    },
+    "/eventRegistrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/EventRegistration" },
+      "description": "Event RSVP registrations"
+    },
+    "/placements/{driveId}": {
+      "schema": { "$ref": "#/entities/PlacementDrive" },
+      "description": "Campus placement drives"
+    },
+    "/placementApplications/{applicationId}": {
+      "schema": { "$ref": "#/entities/PlacementApplication" },
+      "description": "Student placement applications"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Real-time campus notifications"
+    }
+  }
+}
